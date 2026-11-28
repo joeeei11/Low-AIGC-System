@@ -1,0 +1,74 @@
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass, field
+
+
+@dataclass(slots=True)
+class AppConfig:
+    """Centralized configuration for the inference node orchestration service."""
+
+    db_path: str = "data/rewriter.db"
+    node_ip: str = "127.0.0.1"
+    default_mode: str = "standard"
+
+    # Context budget defaults (spec.md Section 2)
+    n_ctx: int = 2048
+    quality_window_tokens: int = 1024
+    safety_margin_tokens: int = 64
+    min_output_tokens: int = 128
+    output_ratio: float = 1.5
+    heuristic_segment_chars: int = 300
+
+    # Context anchor (spec.md Section 6, disabled by default)
+    context_anchor_enabled: bool = False
+
+    # Queue, history, limits & security (spec.md Section 10)
+    max_pending_jobs: int = 10
+    max_finished_jobs: int = 20
+    max_retained_bodies: int = 20
+    max_input_chars: int = 20000
+    allowed_networks: list[str] = field(
+        default_factory=lambda: [
+            "127.0.0.0/8",
+            "::1/128",
+            "10.0.0.0/8",
+            "172.16.0.0/12",
+            "192.168.0.0/16",
+        ]
+    )
+
+    # Timeouts, speed estimation & maintenance
+    first_token_timeout_s: float = 30.0
+    inter_token_timeout_s: float = 15.0
+    speed_window_s: float = 3.0
+    cold_start_tok_per_char: float = 0.7
+    checkpoint_interval_s: float = 600.0
+
+    # Inference engine & display transport defaults
+    llama_base_url: str = "http://127.0.0.1:8080"
+    engine_health_poll_interval_s: float = 2.0
+    display_transport: str = "usb_serial"
+    display_connected: bool = False
+    web_dir: str | None = None
+
+    @classmethod
+    def from_env(cls) -> AppConfig:
+        """Load configuration overrides from environment variables."""
+        defaults = cls()
+        return cls(
+            db_path=os.getenv("AIGC_DB_PATH", defaults.db_path),
+            node_ip=os.getenv("AIGC_NODE_IP", defaults.node_ip),
+            default_mode=os.getenv("AIGC_DEFAULT_MODE", defaults.default_mode),
+            n_ctx=int(os.getenv("AIGC_N_CTX", str(defaults.n_ctx))),
+            quality_window_tokens=int(
+                os.getenv(
+                    "AIGC_QUALITY_WINDOW_TOKENS", str(defaults.quality_window_tokens)
+                )
+            ),
+            llama_base_url=os.getenv("AIGC_LLAMA_BASE_URL", defaults.llama_base_url),
+            display_transport=os.getenv(
+                "AIGC_DISPLAY_TRANSPORT", defaults.display_transport
+            ),
+            web_dir=os.getenv("AIGC_WEB_DIR", defaults.web_dir),
+        )

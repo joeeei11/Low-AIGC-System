@@ -1,10 +1,27 @@
 # server — RK3576 推理节点编排服务
 
-运行于立创·泰山派 3M-RK3576（Ubuntu 24）上的 Python FastAPI 服务，负责：
-- 托管 `web/` 工作台静态页面并提供 HTTP / WebSocket 接口；
-- 文本分片（`seq=1024`）、单任务 FIFO 队列、分片边界暂停/恢复与立即取消；
-- `app/inference/`：推理引擎抽象层（首期 `llama-server`，二期预留 RKLLM）；
-- `app/transport/`：显示终端传输抽象层（首期 USB 串口 JSON-Lines，二期预留 Wi-Fi）；
-- SQLite 历史统计持久化；
+运行于立创·泰山派 3M-RK3576（Ubuntu 24）上的 Python FastAPI 服务，以**单进程单 Worker**（`uvicorn app.main:app --workers 1`）运行，负责：
+
+- 提供符合 `protocol/workbench-api-v1.md` 的 HTTP / WebSocket 接口（后续托管 `web/` 工作台静态页面）；
+- 中文文本分片（自然段 → 句末标点 → 安全长度，保留原分隔符）、单任务 FIFO 队列与结构保真拼装；
+- `app/inference/`：统一推理引擎抽象层（内置 `FakeInferenceEngine` 用于本地开发与测试接缝 1，后续接入 `llama-server` 与 RKLLM 适配器）；
+- `app/transport/`：显示终端传输抽象层（后续接入 USB 串口 JSON-Lines，预留 Wi-Fi）；
+- `app/db.py`：SQLite 持久化（WAL、`busy_timeout=5000ms`、`foreign_keys=ON`、`PRAGMA user_version=1` 迁移、原子幂等分片提交事务与被动检查点）；
+- `app/ws.py`：`EventHub`（每次启动生成 `boot_id`、内存单调 `seq`、临界区快照注册与事件广播）；
+- `app/arbitrator.py`：改写任务状态迁移表与优先级纯裁决模块（终态不可逆、`cancel` 优先于 `pause`、末片完成优先于 `pausing`、幂等与启动恢复规则）；
+- `app/orchestrator.py`：任务编排、唯一单异步状态锁仲裁入口、Worker 4 检查点 `control_version` 核对、启动断点恢复、默认改写模式切换、3 秒滑窗实时速度估算与真实 Token 平均速度统计；
 - `tests/`：端到端自动化测试（Testing Seam 1）；
 - `scripts/`：板端模型下载与服务启动脚本。
+
+## 本地运行与测试
+
+```bash
+cd server
+pip install -r requirements.txt
+
+# 运行测试接缝 1 自动化测试套件
+python -m pytest
+
+# 单进程单 Worker 启动推理节点服务
+uvicorn app.main:app --host 0.0.0.0 --port 8000 --workers 1
+```
