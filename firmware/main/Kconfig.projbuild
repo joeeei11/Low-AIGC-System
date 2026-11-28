@@ -76,13 +76,13 @@ menu "ST7789 240x320 SPI LCD & Backlight"
         default 6
 
     config SZPI_LCD_CS_VIA_PCA9557
-        bool "Drive LCD CS via PCA9557 IO0 (standard SZPI wiring)"
-        default y
+        bool "Drive LCD CS via PCA9557 IO0 (SZPI ESP32-S3 only; ESP32-C3 uses direct GPIO4)"
+        default n
 
     config SZPI_LCD_CS_GPIO
-        int "Direct LCD CS GPIO (-1 if using PCA9557)"
+        int "Direct LCD CS GPIO (SZPI ESP32-C3 default: GPIO4; -1 if using PCA9557)"
         range -1 21
-        default -1
+        default 4
 
     config SZPI_LCD_RST_GPIO
         int "LCD Reset GPIO (-1 if tied to system reset)"
