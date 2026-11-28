@@ -1,0 +1,129 @@
+from __future__ import annotations
+
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from typing import Any
+
+import anyio
+from fastapi import FastAPI, HTTPException, Query, WebSocket, WebSocketDisconnect
+
+from app.config import AppConfig
+from app.db import SQLiteRepository
+from app.inference.base import FakeInferenceEngine, InferenceEngine
+from app.models import (
+    CreateJobRequest,
+    CreateJobResponse,
+    HealthResponse,
+    JobDetail,
+    JobsListResponse,
+    RewriteMode,
+    SnapshotResponse,
+    StatsResponse,
+)
+from app.orchestrator import EmptyTextError, Orchestrator, TextTooLongError
+from app.ws import EventHub
+
+
+def create_app(
+    *,
+    config: AppConfig | None = None,
+    engine: InferenceEngine | None = None,
+    event_hub: EventHub | None = None,
+) -> FastAPI:
+    """Application factory enabling dependency injection for Testing Seam 1 and production."""
+    cfg = config or AppConfig.from_env()
+    inf_engine = engine or FakeInferenceEngine(n_ctx=cfg.n_ctx)
+    repo = SQLiteRepository(cfg.db_path, default_mode=RewriteMode(cfg.default_mode))
+    hub = event_hub or EventHub()
+    orchestrator = Orchestrator(
+        config=cfg,
+        repo=repo,
+        engine=inf_engine,
+        event_hub=hub,
+    )
+
+    @asynccontextmanager
+    async def lifespan(application: FastAPI) -> AsyncIterator[None]:
+        await orchestrator.start()
+        try:
+            yield
+        finally:
+            await orchestrator.stop()
+
+    application = FastAPI(
+        title="Edge AIGC Rewriter Inference Node",
+        version="0.1.0",
+        lifespan=lifespan,
+    )
+    application.state.config = cfg
+    application.state.orchestrator = orchestrator
+
+    @application.get("/api/health", response_model=HealthResponse)
+    async def get_health() -> HealthResponse:
+        return await orchestrator.get_health()
+
+    @application.get("/api/snapshot", response_model=SnapshotResponse)
+    async def get_snapshot() -> SnapshotResponse:
+        return await orchestrator.get_snapshot()
+
+    @application.post("/api/jobs", response_model=CreateJobResponse, status_code=201)
+    async def create_job(req: CreateJobRequest) -> CreateJobResponse:
+        try:
+            return await orchestrator.submit_job(text=req.text, mode=req.mode)
+        except EmptyTextError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except TextTooLongError as exc:
+            raise HTTPException(status_code=413, detail=str(exc)) from exc
+
+    @application.get("/api/jobs", response_model=JobsListResponse)
+    async def list_jobs(limit: int = Query(default=20, ge=1, le=100)) -> JobsListResponse:
+        return await orchestrator.get_jobs_list(limit=limit)
+
+    @application.get("/api/jobs/{job_id}", response_model=JobDetail)
+    async def get_job_detail(job_id: str) -> JobDetail:
+        detail = await orchestrator.get_job_detail(job_id)
+        if detail is None:
+            raise HTTPException(status_code=404, detail="任务不存在")
+        return detail
+
+    @application.get("/api/stats", response_model=StatsResponse)
+    async def get_stats() -> StatsResponse:
+        return await orchestrator.get_stats()
+
+    @application.websocket("/ws")
+    async def websocket_events(ws: WebSocket) -> None:
+        await ws.accept()
+        queue = await orchestrator.register_ws_client()
+        try:
+            async with anyio.create_task_group() as tg:
+
+                async def _sender() -> None:
+                    try:
+                        while True:
+                            msg: dict[str, Any] | None = await queue.get()
+                            if msg is None:
+                                tg.cancel_scope.cancel()
+                                return
+                            await ws.send_json(msg)
+                    except (WebSocketDisconnect, RuntimeError):
+                        tg.cancel_scope.cancel()
+
+                async def _receiver() -> None:
+                    try:
+                        while True:
+                            message = await ws.receive()
+                            if message.get("type") == "websocket.disconnect":
+                                tg.cancel_scope.cancel()
+                                return
+                    except WebSocketDisconnect:
+                        tg.cancel_scope.cancel()
+
+                tg.start_soon(_sender)
+                tg.start_soon(_receiver)
+        finally:
+            orchestrator.unregister_ws_client_nowait(queue)
+
+    return application
+
+
+app = create_app()
