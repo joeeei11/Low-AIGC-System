@@ -822,6 +822,132 @@ class SQLiteRepository:
     def get_stats(self) -> StatsResponse:
         return self._fetch_stats()
 
+    # --- History pruning & privacy cleanup (spec.md Section 10) ---
+
+    def prune_finished_jobs(
+        self,
+        *,
+        max_finished_jobs: int,
+        max_retained_bodies: int,
+    ) -> tuple[int, int]:
+        """Enforce history retention limits on terminal jobs without touching stats_totals.
+
+        Returns (deleted_jobs_count, stripped_bodies_count).
+        """
+        safe_max_finished = max(0, max_finished_jobs)
+        safe_max_bodies = max(0, min(max_retained_bodies, safe_max_finished))
+        terminal_vals = tuple(s.value for s in TERMINAL_STATUSES)
+        placeholders = ",".join("?" for _ in terminal_vals)
+
+        conn = self.conn
+        conn.execute("BEGIN IMMEDIATE;")
+        try:
+            rows = conn.execute(
+                f"""
+                SELECT job_id, has_text
+                FROM jobs
+                WHERE status IN ({placeholders})
+                ORDER BY finished_at DESC, rowid DESC;
+                """,
+                terminal_vals,
+            ).fetchall()
+
+            to_delete = [str(r["job_id"]) for r in rows[safe_max_finished:]]
+            remaining = rows[:safe_max_finished]
+            to_strip = [
+                str(r["job_id"])
+                for r in remaining[safe_max_bodies:]
+                if bool(r["has_text"])
+            ]
+
+            if to_delete:
+                del_ph = ",".join("?" for _ in to_delete)
+                conn.execute(
+                    f"DELETE FROM jobs WHERE job_id IN ({del_ph});",
+                    tuple(to_delete),
+                )
+
+            if to_strip:
+                strip_ph = ",".join("?" for _ in to_strip)
+                conn.execute(
+                    f"""
+                    UPDATE job_segments
+                    SET input_text = NULL, output_text = NULL
+                    WHERE job_id IN ({strip_ph});
+                    """,
+                    tuple(to_strip),
+                )
+                conn.execute(
+                    f"""
+                    UPDATE jobs
+                    SET source_text = NULL, has_text = 0
+                    WHERE job_id IN ({strip_ph});
+                    """,
+                    tuple(to_strip),
+                )
+
+            conn.execute("COMMIT;")
+            return len(to_delete), len(to_strip)
+        except Exception:
+            if conn.in_transaction:
+                conn.execute("ROLLBACK;")
+            raise
+
+    def clear_finished_job_texts(self) -> int:
+        """Clear source & segment text ONLY for terminal jobs; never touch active/queued jobs.
+
+        Returns the number of terminal jobs whose texts were cleared.
+        """
+        terminal_vals = tuple(s.value for s in TERMINAL_STATUSES)
+        placeholders = ",".join("?" for _ in terminal_vals)
+
+        conn = self.conn
+        conn.execute("BEGIN IMMEDIATE;")
+        try:
+            rows = conn.execute(
+                f"""
+                SELECT job_id FROM jobs
+                WHERE status IN ({placeholders})
+                  AND (
+                      has_text = 1
+                      OR source_text IS NOT NULL
+                      OR EXISTS (
+                          SELECT 1 FROM job_segments js
+                          WHERE js.job_id = jobs.job_id
+                            AND (js.input_text IS NOT NULL OR js.output_text IS NOT NULL)
+                      )
+                  );
+                """,
+                terminal_vals,
+            ).fetchall()
+
+            target_ids = [str(r["job_id"]) for r in rows]
+            if target_ids:
+                id_ph = ",".join("?" for _ in target_ids)
+                conn.execute(
+                    f"""
+                    UPDATE job_segments
+                    SET input_text = NULL, output_text = NULL
+                    WHERE job_id IN ({id_ph});
+                    """,
+                    tuple(target_ids),
+                )
+                conn.execute(
+                    f"""
+                    UPDATE jobs
+                    SET source_text = NULL, has_text = 0
+                    WHERE job_id IN ({id_ph});
+                    """,
+                    tuple(target_ids),
+                )
+
+            conn.execute("COMMIT;")
+            return len(target_ids)
+        except Exception:
+            if conn.in_transaction:
+                conn.execute("ROLLBACK;")
+            raise
+
     # --- Internal helpers ---
 
     def _fetch_job_row(self, job_id: str) -> JobRecord | None:

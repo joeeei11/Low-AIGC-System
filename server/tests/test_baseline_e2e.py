@@ -198,11 +198,14 @@ def test_multi_segment_paragraph_blank_line_and_internal_newline_preservation(
     p3 = "第三自然段紧跟在单换行之后。"
     source_text = f"{p1}\n\n{p2}\n{p3}"
 
+    seg_labels = ("甲", "乙", "丙", "丁")
+
     def custom_rewrite(req: RewriteRequest) -> list[str]:
         # Add outer whitespace/newlines (must be trimmed) and keep an internal newline for p1
         if req.seg_index == 0:
             return ["  \n改写第一段第一行", "\n改写第一段第二行  \n"]
-        return [f"  改写[{req.seg_index}]:", f"{req.text[:8]}。  "]
+        label = seg_labels[req.seg_index or 0]
+        return [f"  改写{label}：", f"{req.text[:8]}。  "]
 
     # Deliberately make real token count != chunk count (2 chunks vs 25 real tokens)
     engine = FakeInferenceEngine(
@@ -231,9 +234,9 @@ def test_multi_segment_paragraph_blank_line_and_internal_newline_preservation(
         # seg0 (internal newline preserved, outer trimmed) + "\n\n"
         # + seg1 + "" + seg2 + "\n"
         # + seg3
-        seg1_expected = f"改写[1]:{engine.calls[1].text[:8]}。"
-        seg2_expected = f"改写[2]:{engine.calls[2].text[:8]}。"
-        seg3_expected = f"改写[3]:{engine.calls[3].text[:8]}。"
+        seg1_expected = f"改写乙：{engine.calls[1].text[:8]}。"
+        seg2_expected = f"改写丙：{engine.calls[2].text[:8]}。"
+        seg3_expected = f"改写丁：{engine.calls[3].text[:8]}。"
         expected_output = (
             "改写第一段第一行\n改写第一段第二行"
             "\n\n"

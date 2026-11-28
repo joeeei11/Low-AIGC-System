@@ -561,3 +561,128 @@ class ContextBudgetManager:
                 worklist = to_prepend + worklist
 
         return plans
+
+    @staticmethod
+    def _split_into_two_halves(text: str) -> tuple[str, str]:
+        """Split a text piece into 2 non-empty balanced halves along sentence boundaries if possible."""
+        if len(text) <= 1:
+            return text, ""
+        sentences = [s for s in split_sentences(text) if s]
+        if len(sentences) >= 2:
+            target = len(text) / 2.0
+            best_split = 1
+            best_dist = float("inf")
+            acc = 0
+            for idx in range(1, len(sentences)):
+                acc += len(sentences[idx - 1])
+                dist = abs(acc - target)
+                if dist < best_dist:
+                    best_dist = dist
+                    best_split = idx
+            left = "".join(sentences[:best_split])
+            right = "".join(sentences[best_split:])
+            if left and right:
+                return left, right
+        mid = max(1, len(text) // 2)
+        return text[:mid], text[mid:]
+
+    async def plan_truncation_retry_subrequests(
+        self,
+        *,
+        mode: RewriteMode,
+        previous_plans: list[SubRequestPlan],
+        truncated_sub_indices: set[int] | None = None,
+    ) -> list[SubRequestPlan]:
+        """Plan the single allowed retry after a `finish_reason=length` truncation (spec.md §4).
+
+        For each truncated sub-request:
+          - If remaining context budget permits increasing `max_tokens` strictly above the
+            previous value (`available_output > prev.max_tokens`), raise `max_tokens` to
+            `available_output`.
+          - Otherwise split that sub-request into 2 balanced sub-requests (keeping job
+            `seg_total` untouched) and evaluate budgets for each half.
+        """
+        status = await self.refresh_status()
+        use_engine = status.tokenizer_source == BudgetSource.ENGINE
+        t_context = status.effective_context_tokens
+        margin = self._config.safety_margin_tokens
+
+        target_indices = (
+            truncated_sub_indices
+            if truncated_sub_indices
+            else set(range(len(previous_plans)))
+        )
+
+        retry_plans: list[SubRequestPlan] = []
+        for idx, prev in enumerate(previous_plans):
+            if idx not in target_indices:
+                retry_plans.append(prev)
+                continue
+
+            available_output = t_context - prev.request_tokens - margin
+            if available_output > prev.max_tokens:
+                retry_plans.append(
+                    SubRequestPlan(
+                        text=prev.text,
+                        max_tokens=available_output,
+                        context_anchor=prev.context_anchor,
+                        separator_after=prev.separator_after,
+                        input_tokens=prev.input_tokens,
+                        request_tokens=prev.request_tokens,
+                    )
+                )
+                continue
+
+            # No remaining headroom to increase max_tokens -> split into 2 sub-requests
+            left_text, right_text = self._split_into_two_halves(prev.text)
+            if not right_text:
+                retry_plans.append(prev)
+                continue
+
+            halves = [
+                (left_text, "", prev.context_anchor),
+                (right_text, prev.separator_after, None),
+            ]
+            for half_text, half_sep, half_anchor in halves:
+                check = await self.evaluate_budget(
+                    half_text,
+                    mode,
+                    context_anchor=half_anchor,
+                    use_engine=use_engine,
+                    effective_context=t_context,
+                    require_engine=False,
+                )
+                if check.budget_source == BudgetSource.ESTIMATE:
+                    use_engine = False
+                if check.fits:
+                    retry_plans.append(
+                        SubRequestPlan(
+                            text=half_text,
+                            max_tokens=check.max_tokens,
+                            context_anchor=half_anchor,
+                            separator_after=half_sep,
+                            input_tokens=check.input_tokens,
+                            request_tokens=check.request_tokens,
+                        )
+                    )
+                else:
+                    sub_sub = await self.plan_segment_subrequests(
+                        text=half_text,
+                        mode=mode,
+                        context_anchor=half_anchor,
+                    )
+                    if sub_sub:
+                        for sub_idx, sp in enumerate(sub_sub):
+                            is_last = sub_idx == len(sub_sub) - 1
+                            retry_plans.append(
+                                SubRequestPlan(
+                                    text=sp.text,
+                                    max_tokens=sp.max_tokens,
+                                    context_anchor=sp.context_anchor,
+                                    separator_after=half_sep if is_last else sp.separator_after,
+                                    input_tokens=sp.input_tokens,
+                                    request_tokens=sp.request_tokens,
+                                )
+                            )
+
+        return retry_plans

@@ -907,6 +907,8 @@ def test_create_app_defaults_to_llama_server_adapter(tmp_path: Path) -> None:
 def test_openai_empty_choices_usage_frame_and_finish_reason_length_e2e(
     tmp_path: Path,
 ) -> None:
+    chat_calls: list[dict[str, Any]] = []
+
     def handler(request: httpx.Request) -> httpx.Response:
         path = request.url.path
         if path == "/health":
@@ -927,9 +929,13 @@ def test_openai_empty_choices_usage_frame_and_finish_reason_length_e2e(
                 200, json={"tokens": list(range(len(body["content"])))}
             )
         if path == "/v1/chat/completions":
+            chat_calls.append(json.loads(request.content))
+            is_first = len(chat_calls) == 1
             frames: list[dict[str, Any] | str] = [
-                _chat_delta_frame(content="被长度上限截断的片段"),
-                _chat_delta_frame(finish_reason="length"),
+                _chat_delta_frame(
+                    content="被长度上限截断的片段" if is_first else "扩充输出上限后完整改写的正文"
+                ),
+                _chat_delta_frame(finish_reason="length" if is_first else "stop"),
                 # OpenAI stream_options.include_usage trailing chunk with empty choices
                 {
                     "id": "chatcmpl-test",
@@ -960,9 +966,13 @@ def test_openai_empty_choices_usage_frame_and_finish_reason_length_e2e(
         r = client.post("/api/jobs", json={"text": "测试末帧空choices的usage统计。"})
         assert r.status_code == 201
         detail = _wait_for_job_terminal(client, r.json()["job_id"])
+        # First call returned finish_reason="length" -> orchestrator retried once with larger max_tokens
+        assert len(chat_calls) == 2
+        assert chat_calls[1]["max_tokens"] > chat_calls[0]["max_tokens"]
         assert detail["status"] == "completed"
         assert detail["generated_tokens"] == 29
-        assert detail["segments"][0]["finish_reason"] == "length"
+        assert detail["segments"][0]["retry_count"] == 1
+        assert detail["segments"][0]["finish_reason"] == "stop"
 
 
 @pytest.mark.asyncio
