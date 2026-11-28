@@ -260,3 +260,8 @@ class SetModeRequest(BaseModel):
 class SetModeResponse(BaseModel):
     ok: bool
     default_mode: RewriteMode
+
+
+class ClearHistoryTextsResponse(BaseModel):
+    ok: bool
+    cleared_jobs: int

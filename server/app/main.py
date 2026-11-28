@@ -11,6 +11,7 @@ from app.config import AppConfig
 from app.db import SQLiteRepository
 from app.inference.base import FakeInferenceEngine, InferenceEngine
 from app.models import (
+    ClearHistoryTextsResponse,
     CreateJobRequest,
     CreateJobResponse,
     HealthResponse,
@@ -28,8 +29,10 @@ from app.orchestrator import (
     EmptyTextError,
     JobNotFoundError,
     Orchestrator,
+    QueueFullError,
     TextTooLongError,
 )
+from app.security import NetworkAllowlist, NetworkAllowlistMiddleware
 from app.ws import EventHub
 
 
@@ -64,8 +67,11 @@ def create_app(
         version="0.1.0",
         lifespan=lifespan,
     )
+    allowlist = NetworkAllowlist(cfg.allowed_networks)
+    application.add_middleware(NetworkAllowlistMiddleware, allowlist=allowlist)
     application.state.config = cfg
     application.state.orchestrator = orchestrator
+    application.state.allowlist = allowlist
 
     @application.get("/api/health", response_model=HealthResponse)
     async def get_health() -> HealthResponse:
@@ -83,6 +89,8 @@ def create_app(
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         except TextTooLongError as exc:
             raise HTTPException(status_code=413, detail=str(exc)) from exc
+        except QueueFullError as exc:
+            raise HTTPException(status_code=429, detail=str(exc)) from exc
 
     @application.get("/api/jobs", response_model=JobsListResponse)
     async def list_jobs(limit: int = Query(default=20, ge=1, le=100)) -> JobsListResponse:
@@ -125,6 +133,12 @@ def create_app(
     @application.get("/api/stats", response_model=StatsResponse)
     async def get_stats() -> StatsResponse:
         return await orchestrator.get_stats()
+
+    @application.delete(
+        "/api/history/texts", response_model=ClearHistoryTextsResponse
+    )
+    async def clear_history_texts() -> ClearHistoryTextsResponse:
+        return await orchestrator.clear_history_texts()
 
     @application.websocket("/ws")
     async def websocket_events(ws: WebSocket) -> None:

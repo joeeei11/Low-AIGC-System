@@ -54,6 +54,18 @@ class AppConfig:
     display_connected: bool = False
     web_dir: str | None = None
 
+    def __post_init__(self) -> None:
+        self.max_pending_jobs = max(0, self.max_pending_jobs)
+        self.max_finished_jobs = max(0, self.max_finished_jobs)
+        self.max_retained_bodies = max(
+            0, min(self.max_retained_bodies, self.max_finished_jobs)
+        )
+        self.max_input_chars = max(1, self.max_input_chars)
+
+    @property
+    def idle_token_timeout_s(self) -> float:
+        return self.inter_token_timeout_s
+
     @classmethod
     def from_env(cls) -> AppConfig:
         """Load configuration overrides from environment variables."""
@@ -63,6 +75,16 @@ class AppConfig:
             anchor_env.strip().lower() in ("1", "true", "yes", "on")
             if anchor_env is not None
             else defaults.context_anchor_enabled
+        )
+        allowed_env = os.getenv("AIGC_ALLOWED_NETWORKS")
+        allowed_networks = (
+            [item.strip() for item in allowed_env.split(",") if item.strip()]
+            if allowed_env is not None
+            else list(defaults.allowed_networks)
+        )
+        inter_timeout_raw = os.getenv(
+            "AIGC_INTER_TOKEN_TIMEOUT_S",
+            os.getenv("AIGC_IDLE_TOKEN_TIMEOUT_S", str(defaults.inter_token_timeout_s)),
         )
         return cls(
             db_path=os.getenv("AIGC_DB_PATH", defaults.db_path),
@@ -92,6 +114,27 @@ class AppConfig:
                 )
             ),
             context_anchor_enabled=anchor_enabled,
+            max_pending_jobs=int(
+                os.getenv("AIGC_MAX_PENDING_JOBS", str(defaults.max_pending_jobs))
+            ),
+            max_finished_jobs=int(
+                os.getenv("AIGC_MAX_FINISHED_JOBS", str(defaults.max_finished_jobs))
+            ),
+            max_retained_bodies=int(
+                os.getenv(
+                    "AIGC_MAX_RETAINED_BODIES", str(defaults.max_retained_bodies)
+                )
+            ),
+            max_input_chars=int(
+                os.getenv("AIGC_MAX_INPUT_CHARS", str(defaults.max_input_chars))
+            ),
+            allowed_networks=allowed_networks,
+            first_token_timeout_s=float(
+                os.getenv(
+                    "AIGC_FIRST_TOKEN_TIMEOUT_S", str(defaults.first_token_timeout_s)
+                )
+            ),
+            inter_token_timeout_s=float(inter_timeout_raw),
             llama_base_url=os.getenv("AIGC_LLAMA_BASE_URL", defaults.llama_base_url),
             display_transport=os.getenv(
                 "AIGC_DISPLAY_TRANSPORT", defaults.display_transport

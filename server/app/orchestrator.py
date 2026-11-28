@@ -32,6 +32,7 @@ from app.models import (
     TERMINAL_STATUSES,
     ActiveJobSnapshot,
     BudgetSource,
+    ClearHistoryTextsResponse,
     CreateJobResponse,
     EngineState,
     HealthResponse,
@@ -48,6 +49,7 @@ from app.models import (
     StatsResponse,
     WarningType,
 )
+from app.quality import detect_quality_warnings
 from app.segmenter import compute_input_hash, reassemble_segments, trim_segment_output
 from app.ws import EventHub
 
@@ -62,7 +64,19 @@ class TextTooLongError(ValueError):
     pass
 
 
+class QueueFullError(RuntimeError):
+    pass
+
+
 class JobNotFoundError(KeyError):
+    pass
+
+
+class FirstTokenTimeoutError(TimeoutError):
+    pass
+
+
+class InterTokenTimeoutError(TimeoutError):
     pass
 
 
@@ -151,6 +165,7 @@ class _StreamSegmentResult:
     finish_reason: str
     generated_tokens: int
     elapsed_s: float
+    truncated_sub_indices: set[int]
 
 
 @dataclass(frozen=True, slots=True)
@@ -367,6 +382,9 @@ class Orchestrator:
             updated.status.value,
             updated.control_version,
         )
+        if updated.status in TERMINAL_STATUSES:
+            self._prune_history_locked()
+
         return ArbitrationResult(
             ok=True,
             job=updated,
@@ -375,6 +393,19 @@ class Orchestrator:
             abort_stream=decision.abort_stream,
             queue_len=queue_len,
         )
+
+    def _prune_history_locked(self) -> None:
+        """Enforce finished-job count & body-retention bounds under state_lock."""
+        deleted, stripped = self.repo.prune_finished_jobs(
+            max_finished_jobs=self.config.max_finished_jobs,
+            max_retained_bodies=self.config.max_retained_bodies,
+        )
+        if deleted > 0 or stripped > 0:
+            logger.info(
+                "Pruned finished history deleted_jobs=%d stripped_bodies=%d",
+                deleted,
+                stripped,
+            )
 
     # --- Public query APIs ---
 
@@ -456,11 +487,10 @@ class Orchestrator:
         if len(text) > self.config.max_input_chars:
             raise TextTooLongError("文本超过单次最大长度限制")
 
-        if mode is not None:
-            locked_mode = mode
-        else:
-            async with self.state_lock:
-                locked_mode = self.repo.get_default_mode()
+        async with self.state_lock:
+            if len(self.repo.get_queued_jobs()) >= self.config.max_pending_jobs:
+                raise QueueFullError("任务队列已满，请稍后再试")
+            locked_mode = mode if mode is not None else self.repo.get_default_mode()
 
         # Stage 1: heuristic segmentation validated with available counter (outside state_lock)
         plan = await self.budget_manager.segment_for_submit(text, mode=locked_mode)
@@ -469,6 +499,8 @@ class Orchestrator:
 
         now_ts = int(time.time())
         async with self.state_lock:
+            if len(self.repo.get_queued_jobs()) >= self.config.max_pending_jobs:
+                raise QueueFullError("任务队列已满，请稍后再试")
             self._engine_state = plan.status.engine_state
             job_id = self.repo.next_job_id(now_ts)
             job = self.repo.create_job_with_segments(
@@ -506,6 +538,15 @@ class Orchestrator:
                 **summary.model_dump(),
                 budget_source=job.budget_source,
             )
+
+    async def clear_history_texts(self) -> ClearHistoryTextsResponse:
+        """Clear source & rewritten bodies ONLY for terminal jobs (spec.md Section 10)."""
+        async with self.state_lock:
+            cleared = self.repo.clear_finished_job_texts()
+            logger.info("Cleared finished history texts cleared_jobs=%d", cleared)
+        if cleared > 0:
+            await self._run_passive_checkpoint()
+        return ClearHistoryTextsResponse(ok=True, cleared_jobs=cleared)
 
     async def control_job(
         self, job_id: str, trigger: TransitionTrigger
@@ -699,13 +740,14 @@ class Orchestrator:
         job_id: str,
         seg_index: int,
     ) -> _StreamSegmentResult:
-        """Run streaming inference for 1..N sub-requests strictly OUTSIDE `state_lock` with immediate cancel cleanup."""
+        """Run streaming inference for 1..N sub-requests strictly OUTSIDE `state_lock` with timeout & cancel cleanup."""
         seg_start_mono = time.monotonic()
         self._speed_tracker.start_segment(seg_start_mono)
         sub_outputs: list[tuple[str, str]] = []
         finish_reason = "stop"
         generated_tokens = 0
         aborted = False
+        truncated_sub_indices: set[int] = set()
 
         for sub_idx, sub_plan in enumerate(sub_plans):
             if sub_idx > 0 and (
@@ -727,9 +769,35 @@ class Orchestrator:
             )
 
             stream = self.engine.stream_rewrite(request)
+            aiter = stream.__aiter__()
+            got_first_token = False
+            first_token_deadline = time.monotonic() + self.config.first_token_timeout_s
+
             try:
-                async for event in stream:
+                while True:
+                    if not got_first_token:
+                        timeout = max(0.0, first_token_deadline - time.monotonic())
+                    else:
+                        timeout = self.config.inter_token_timeout_s
+
+                    try:
+                        event = await asyncio.wait_for(
+                            aiter.__anext__(), timeout=timeout
+                        )
+                    except StopAsyncIteration:
+                        break
+                    except TimeoutError as exc:
+                        if not got_first_token:
+                            raise FirstTokenTimeoutError(
+                                f"推理首字超时（超过 {self.config.first_token_timeout_s:g} 秒未收到输出）"
+                            ) from exc
+                        raise InterTokenTimeoutError(
+                            f"推理字间空闲超时（超过 {self.config.inter_token_timeout_s:g} 秒无新输出）"
+                        ) from exc
+
                     if isinstance(event, StreamDeltaEvent):
+                        if event.delta:
+                            got_first_token = True
                         sub_chunks.append(event.delta)
                         self._speed_tracker.record_delta(
                             len(event.delta), timestamp=event.timestamp
@@ -772,6 +840,7 @@ class Orchestrator:
             generated_tokens += sub_tokens
             if sub_finish_reason == "length":
                 finish_reason = "length"
+                truncated_sub_indices.add(sub_idx)
             elif finish_reason != "length":
                 finish_reason = sub_finish_reason
 
@@ -780,6 +849,7 @@ class Orchestrator:
             finish_reason=finish_reason,
             generated_tokens=generated_tokens,
             elapsed_s=time.monotonic() - seg_start_mono,
+            truncated_sub_indices=truncated_sub_indices,
         )
 
     async def _rebudget_estimate_job_if_needed(self, job_id: str) -> None:
@@ -959,21 +1029,30 @@ class Orchestrator:
                         len(sub_plans),
                     )
 
-                # Register cancellable stream task under state_lock after verifying state
+                # Register cancellable stream task & run with at most 1 retry on empty/truncation
+                retry_count = 0
+                total_elapsed_s = 0.0
+                trimmed_output = ""
+                was_deduped = False
+                stream_result: _StreamSegmentResult | None = None
                 recheck_boundary = False
-                async with self.state_lock:
-                    job_pre_stream = self.repo.get_job(job_id)
-                    if (
-                        job_pre_stream is None
-                        or job_pre_stream.status in TERMINAL_STATUSES
-                        or job_pre_stream.status
-                        in (JobStatus.PAUSED, JobStatus.QUEUED)
-                    ):
-                        return
-                    if job_pre_stream.status == JobStatus.PAUSING:
-                        # Pause arrived while planning sub-requests before inference started
-                        recheck_boundary = True
-                    else:
+                retry_exhausted_error: str | None = None
+
+                for attempt in range(2):
+                    async with self.state_lock:
+                        job_pre_stream = self.repo.get_job(job_id)
+                        if (
+                            job_pre_stream is None
+                            or job_pre_stream.status in TERMINAL_STATUSES
+                            or job_pre_stream.status
+                            in (JobStatus.PAUSED, JobStatus.QUEUED)
+                        ):
+                            return
+                        if attempt == 0 and job_pre_stream.status == JobStatus.PAUSING:
+                            # Pause arrived while planning sub-requests before inference started
+                            recheck_boundary = True
+                            break
+
                         expected_version = job_pre_stream.control_version
                         last_seen_version = job_pre_stream.control_version
                         if (
@@ -990,89 +1069,144 @@ class Orchestrator:
                                 job_id=job_id,
                                 seg_index=seg.seg_index,
                             ),
-                            name=f"stream-{job_id}-{seg.seg_index}",
+                            name=f"stream-{job_id}-{seg.seg_index}-a{attempt}",
                         )
                         self._active_stream_task = stream_task
                         self._active_stream_job_id = job_id
 
-                if recheck_boundary:
-                    continue
-
-                # Perform streaming inference strictly OUTSIDE state_lock
-                try:
-                    stream_result = await stream_task
-                except asyncio.CancelledError:
-                    if self._stopping:
+                    # Perform streaming inference strictly OUTSIDE state_lock
+                    try:
+                        stream_result = await stream_task
+                    except asyncio.CancelledError:
+                        if self._stopping:
+                            raise
+                        async with self.state_lock:
+                            current_job = self.repo.get_job(job_id)
+                        if (
+                            current_job is None
+                            or current_job.status == JobStatus.CANCELLED
+                        ):
+                            return
                         raise
+                    finally:
+                        if self._active_stream_task is stream_task:
+                            self._active_stream_task = None
+                            self._active_stream_job_id = None
+
+                    total_elapsed_s += stream_result.elapsed_s
+
+                    if self.after_stream_hook is not None:
+                        await self.after_stream_hook(job_id, seg.seg_index)
+
+                    # ------------------------------------------------------------------
+                    # Checkpoint 1 (分片生成结束): check control_version & re-read state
+                    # ------------------------------------------------------------------
                     async with self.state_lock:
-                        current_job = self.repo.get_job(job_id)
-                    if (
-                        current_job is None
-                        or current_job.status == JobStatus.CANCELLED
-                    ):
-                        return
-                    raise
-                finally:
-                    if self._active_stream_task is stream_task:
-                        self._active_stream_task = None
-                        self._active_stream_job_id = None
-
-                if self.after_stream_hook is not None:
-                    await self.after_stream_hook(job_id, seg.seg_index)
-
-                # ------------------------------------------------------------------
-                # Checkpoint 1 (分片生成结束): check control_version & re-read state
-                # ------------------------------------------------------------------
-                async with self.state_lock:
-                    job_after_gen = self.repo.get_job(job_id)
-                    if job_after_gen is None:
-                        return
-                    if job_after_gen.control_version != expected_version:
-                        if job_after_gen.status not in (
+                        job_after_gen = self.repo.get_job(job_id)
+                        if job_after_gen is None:
+                            return
+                        if job_after_gen.control_version != expected_version:
+                            if job_after_gen.status not in (
+                                JobStatus.RUNNING,
+                                JobStatus.PAUSING,
+                            ):
+                                if (
+                                    self._active_runtime is not None
+                                    and self._active_runtime.job_id == job_id
+                                ):
+                                    self._active_runtime = None
+                                return
+                            expected_version = job_after_gen.control_version
+                        elif job_after_gen.status not in (
                             JobStatus.RUNNING,
                             JobStatus.PAUSING,
                         ):
-                            if (
-                                self._active_runtime is not None
-                                and self._active_runtime.job_id == job_id
-                            ):
-                                self._active_runtime = None
                             return
-                        expected_version = job_after_gen.control_version
-                    elif job_after_gen.status not in (
-                        JobStatus.RUNNING,
-                        JobStatus.PAUSING,
+
+                    trimmed_output = stream_result.output_text
+                    was_deduped = False
+                    if (
+                        self.config.context_anchor_enabled
+                        and seg.seg_index > 0
+                        and (context_anchor or prev_output)
                     ):
-                        return
-
-                seg_inference_ms = max(1, round(stream_result.elapsed_s * 1000))
-                trimmed_output = stream_result.output_text
-
-                warnings: list[QualityWarning] = []
-                if (
-                    self.config.context_anchor_enabled
-                    and seg.seg_index > 0
-                    and (context_anchor or prev_output)
-                ):
-                    trimmed_output, was_deduped = dedup_anchor_prefix(
-                        trimmed_output,
-                        anchor=context_anchor,
-                        prev_output=prev_output,
-                        min_overlap=self.config.context_anchor_dedup_min_chars,
-                    )
-                    if was_deduped:
-                        warnings.append(
-                            QualityWarning(
-                                type=WarningType.DEDUP_PREFIX,
-                                missing=[],
-                                added=[],
-                            )
+                        trimmed_output, was_deduped = dedup_anchor_prefix(
+                            trimmed_output,
+                            anchor=context_anchor,
+                            prev_output=prev_output,
+                            min_overlap=self.config.context_anchor_dedup_min_chars,
                         )
-                        logger.info(
-                            "Context anchor prefix deduplicated job_id=%s seg_index=%d",
+
+                    is_truncated = stream_result.finish_reason == "length"
+                    is_empty = not trimmed_output.strip()
+
+                    if not is_truncated and not is_empty:
+                        break
+
+                    if attempt == 0:
+                        retry_count = 1
+                        reason = "length" if is_truncated else "empty_output"
+                        logger.warning(
+                            "Segment requires retry job_id=%s seg_index=%d reason=%s",
                             job_id,
                             seg.seg_index,
+                            reason,
                         )
+                        if is_truncated:
+                            sub_plans = await self.budget_manager.plan_truncation_retry_subrequests(
+                                mode=job_mode,
+                                previous_plans=sub_plans,
+                                truncated_sub_indices=stream_result.truncated_sub_indices,
+                            )
+                        continue
+
+                    retry_exhausted_error = (
+                        f"文本分片 {seg.seg_index} 重试后仍发生截断（finish_reason=length）"
+                        if is_truncated
+                        else f"文本分片 {seg.seg_index} 重试后仍输出为空"
+                    )
+
+                if recheck_boundary:
+                    continue
+
+                if retry_exhausted_error is not None:
+                    needs_checkpoint = False
+                    async with self.state_lock:
+                        try:
+                            res = self._arbitrate_locked(
+                                job_id=job_id,
+                                trigger=TransitionTrigger.FAIL,
+                                error=retry_exhausted_error,
+                            )
+                            needs_checkpoint = res.changed
+                        except JobNotFoundError:
+                            pass
+                    if needs_checkpoint:
+                        await self._run_passive_checkpoint()
+                    return
+
+                assert stream_result is not None
+                seg_inference_ms = max(1, round(total_elapsed_s * 1000))
+
+                warnings: list[QualityWarning] = []
+                if was_deduped:
+                    warnings.append(
+                        QualityWarning(
+                            type=WarningType.DEDUP_PREFIX,
+                            missing=[],
+                            added=[],
+                        )
+                    )
+                    logger.info(
+                        "Context anchor prefix deduplicated job_id=%s seg_index=%d",
+                        job_id,
+                        seg.seg_index,
+                    )
+
+                # Non-blocking quality warnings (spec.md Section 8; NEVER trigger retries)
+                warnings.extend(
+                    detect_quality_warnings(seg.input_text or "", trimmed_output)
+                )
 
                 self._speed_tracker.record_segment_completed(
                     output_chars=len(trimmed_output),
@@ -1123,7 +1257,7 @@ class Orchestrator:
                         generated_tokens=stream_result.generated_tokens,
                         inference_ms=seg_inference_ms,
                         finish_reason=stream_result.finish_reason,
-                        retry_count=0,
+                        retry_count=retry_count,
                         warnings=warnings,
                         completed_at=int(time.time()),
                         arbitrate_fn=lambda st, done, total: arbitrate_segment_completion(
@@ -1154,7 +1288,7 @@ class Orchestrator:
                                     updated.seg_done, updated.seg_total
                                 ),
                                 "generated_tokens": stream_result.generated_tokens,
-                                "retry_count": 0,
+                                "retry_count": retry_count,
                                 "warnings": warnings_payload,
                                 "output_text": commit_res.output_text,
                             },
@@ -1190,14 +1324,18 @@ class Orchestrator:
                                         )
                                     },
                                 )
+                            if updated.status == JobStatus.COMPLETED:
+                                self._prune_history_locked()
                         logger.info(
-                            "Segment done job_id=%s seg_index=%d seg_done=%d/%d tokens=%d ms=%d status=%s control_version=%d",
+                            "Segment done job_id=%s seg_index=%d seg_done=%d/%d tokens=%d ms=%d retry_count=%d warnings=%d status=%s control_version=%d",
                             job_id,
                             seg.seg_index,
                             updated.seg_done,
                             updated.seg_total,
                             stream_result.generated_tokens,
                             seg_inference_ms,
+                            retry_count,
+                            len(warnings),
                             updated.status.value,
                             updated.control_version,
                         )
@@ -1213,14 +1351,23 @@ class Orchestrator:
         except asyncio.CancelledError:
             raise
         except Exception as exc:
-            logger.exception("Job failed job_id=%s err=%s", job_id, type(exc).__name__)
+            logger.warning(
+                "Job failed job_id=%s err_type=%s",
+                job_id,
+                type(exc).__name__,
+            )
+            error_msg = (
+                str(exc)
+                if isinstance(exc, (FirstTokenTimeoutError, InterTokenTimeoutError))
+                else f"推理失败（{type(exc).__name__}）"
+            )
             needs_checkpoint = False
             async with self.state_lock:
                 try:
                     res = self._arbitrate_locked(
                         job_id=job_id,
                         trigger=TransitionTrigger.FAIL,
-                        error=f"{type(exc).__name__}: {exc}",
+                        error=error_msg,
                     )
                     needs_checkpoint = res.changed
                 except JobNotFoundError:
