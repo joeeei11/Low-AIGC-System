@@ -9,7 +9,8 @@ from fastapi import FastAPI, HTTPException, Query, WebSocket, WebSocketDisconnec
 
 from app.config import AppConfig
 from app.db import SQLiteRepository
-from app.inference.base import FakeInferenceEngine, InferenceEngine
+from app.inference.base import InferenceEngine
+from app.inference.llamacpp import LlamaServerAdapter
 from app.models import (
     CreateJobRequest,
     CreateJobResponse,
@@ -41,7 +42,11 @@ def create_app(
 ) -> FastAPI:
     """Application factory enabling dependency injection for Testing Seam 1 and production."""
     cfg = config or AppConfig.from_env()
-    inf_engine = engine or FakeInferenceEngine(n_ctx=cfg.n_ctx)
+    inf_engine: InferenceEngine = engine or LlamaServerAdapter(
+        base_url=cfg.llama_base_url,
+        configured_n_ctx=cfg.n_ctx,
+        model_name=cfg.llama_model_name,
+    )
     repo = SQLiteRepository(cfg.db_path, default_mode=RewriteMode(cfg.default_mode))
     hub = event_hub or EventHub()
     orchestrator = Orchestrator(
