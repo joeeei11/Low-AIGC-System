@@ -193,6 +193,27 @@ class ContextBudgetManager:
     def get_cached_status(self) -> BudgetStatus:
         return self._cached_status
 
+    def update_engine_state(self, engine_state: EngineState) -> BudgetStatus:
+        """Update cached engine state on non-ready transitions without calling /props."""
+        cur = self._cached_status
+        tokenizer_source = (
+            cur.tokenizer_source
+            if engine_state == EngineState.READY
+            else BudgetSource.ESTIMATE
+        )
+        warnings = list(cur.warnings)
+        if tokenizer_source == BudgetSource.ESTIMATE and not warnings:
+            warnings.append(_DEFAULT_ESTIMATE_WARNING)
+        status = BudgetStatus(
+            engine_state=engine_state,
+            n_ctx=cur.n_ctx,
+            effective_context_tokens=cur.effective_context_tokens,
+            tokenizer_source=tokenizer_source,
+            warnings=_dedupe_warnings(warnings),
+        )
+        self._cached_status = status
+        return status
+
     async def refresh_status(self) -> BudgetStatus:
         """Query engine health & context info, applying safe fallbacks and warnings."""
         warnings: list[str] = []

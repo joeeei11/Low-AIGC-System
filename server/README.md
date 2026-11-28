@@ -5,7 +5,7 @@
 - 提供符合 `protocol/workbench-api-v1.md` 的 HTTP / WebSocket 接口（后续托管 `web/` 工作台静态页面）；
 - 中文文本分片（自然段 → 句末标点 → 安全长度，保留原分隔符）、单任务 FIFO 队列与结构保真拼装；
 - `app/budget.py`：`ContextBudgetManager` 上下文预算管理器（有效窗口 `min(n_ctx, quality_window_tokens)`、预算公式 `T_request + T_output + T_margin <= T_context`、提交切分与执行前精确复核/分片子请求、以及默认关闭的可选上文锚点与重复前缀剔除）；
-- `app/inference/`：统一推理引擎抽象层（内置 `FakeInferenceEngine` 用于本地开发与测试接缝 1，后续接入 `llama-server` 与 RKLLM 适配器）；
+- `app/inference/`：统一推理引擎抽象层，提供面向本地 `llama-server` 的 `LlamaServerAdapter`（含 3 档改写预设与防思考参数、适配器边界直接丢弃 `reasoning_content`、每请求独立流式状态机 `ThinkingFilter`、`/props` 与 `/apply-template`+`/tokenize` 精确预算及 `timings`/`usage`/降级 `/tokenize` 计数、取消即时关闭 `httpx` 流式连接）与用于测试的 `FakeInferenceEngine`，预留二期 RKLLM 适配器；
 - `app/transport/`：显示终端传输抽象层（后续接入 USB 串口 JSON-Lines，预留 Wi-Fi）；
 - `app/db.py`：SQLite 持久化（WAL、`busy_timeout=5000ms`、`foreign_keys=ON`、`PRAGMA user_version=1` 迁移、原子幂等分片提交事务与被动检查点）；
 - `app/ws.py`：`EventHub`（每次启动生成 `boot_id`、内存单调 `seq`、临界区快照注册与事件广播）；
