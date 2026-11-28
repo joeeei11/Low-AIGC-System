@@ -49,7 +49,7 @@ from app.models import (
     WarningType,
 )
 from app.segmenter import compute_input_hash, reassemble_segments, trim_segment_output
-from app.ws import EventHub
+from app.ws import EventHub, EventListener
 
 logger = logging.getLogger(__name__)
 
@@ -161,6 +161,33 @@ class ArbitrationResult:
     previous_status: JobStatus
     abort_stream: bool
     queue_len: int
+
+
+@dataclass(frozen=True, slots=True)
+class DisplaySnapshot:
+    """Authoritative status-only snapshot for the Display Terminal (ADR-0003)."""
+
+    engine_state: EngineState
+    node_ip: str
+    default_mode: RewriteMode
+    state: str
+    queue_len: int
+    seg_done: int
+    seg_total: int
+    progress_pct: int
+    tok_per_sec_est: float
+    job_mode: str
+    stats: StatsResponse
+
+
+@dataclass(frozen=True, slots=True)
+class DisplayControlOutcome:
+    """Result of arbitrating a Display Terminal `cmd` (`pause`/`resume`/`cancel`)."""
+
+    ok: bool
+    state: str
+    job_mode: str
+    default_mode: RewriteMode
 
 
 class Orchestrator:
@@ -579,6 +606,112 @@ class Orchestrator:
             status=res.job.status,
             control_version=res.job.control_version,
         )
+
+    def add_event_listener(self, listener: EventListener) -> None:
+        self.event_hub.add_listener(listener)
+
+    def remove_event_listener(self, listener: EventListener) -> None:
+        self.event_hub.remove_listener(listener)
+
+    async def get_display_snapshot(self) -> DisplaySnapshot:
+        """Build an authoritative status-only snapshot for the Display Terminal (ADR-0003)."""
+        async with self.state_lock:
+            active = self.repo.get_active_job()
+            queued = self.repo.get_queued_jobs()
+            default_mode = self.repo.get_default_mode()
+            stats = self.repo.get_stats()
+
+            if active is not None:
+                runtime = (
+                    self._active_runtime
+                    if self._active_runtime is not None
+                    and self._active_runtime.job_id == active.job_id
+                    else None
+                )
+                tok_est = (
+                    runtime.tok_per_sec_est
+                    if runtime is not None
+                    and active.status in (JobStatus.RUNNING, JobStatus.PAUSING)
+                    else 0.0
+                )
+                return DisplaySnapshot(
+                    engine_state=self._engine_state,
+                    node_ip=self._node_ip,
+                    default_mode=default_mode,
+                    state=active.status.value,
+                    queue_len=len(queued),
+                    seg_done=active.seg_done,
+                    seg_total=active.seg_total,
+                    progress_pct=compute_progress_pct(active.seg_done, active.seg_total),
+                    tok_per_sec_est=tok_est,
+                    job_mode=active.mode.value,
+                    stats=stats,
+                )
+
+            if queued:
+                head = queued[0]
+                return DisplaySnapshot(
+                    engine_state=self._engine_state,
+                    node_ip=self._node_ip,
+                    default_mode=default_mode,
+                    state=JobStatus.QUEUED.value,
+                    queue_len=len(queued),
+                    seg_done=0,
+                    seg_total=head.seg_total,
+                    progress_pct=0,
+                    tok_per_sec_est=0.0,
+                    job_mode=head.mode.value,
+                    stats=stats,
+                )
+
+            return DisplaySnapshot(
+                engine_state=self._engine_state,
+                node_ip=self._node_ip,
+                default_mode=default_mode,
+                state="idle",
+                queue_len=0,
+                seg_done=0,
+                seg_total=0,
+                progress_pct=0,
+                tok_per_sec_est=0.0,
+                job_mode="",
+                stats=stats,
+            )
+
+    async def control_active_job_for_display(
+        self, trigger: TransitionTrigger
+    ) -> DisplayControlOutcome:
+        """Arbitrate a Display Terminal `cmd` via the single-lock arbiter and return ack fields."""
+        async with self.state_lock:
+            default_mode = self.repo.get_default_mode()
+            active = self.repo.get_active_job()
+            if active is None:
+                queued = self.repo.get_queued_jobs()
+                if queued:
+                    return DisplayControlOutcome(
+                        ok=False,
+                        state=JobStatus.QUEUED.value,
+                        job_mode=queued[0].mode.value,
+                        default_mode=default_mode,
+                    )
+                return DisplayControlOutcome(
+                    ok=False,
+                    state="idle",
+                    job_mode="",
+                    default_mode=default_mode,
+                )
+            res = self._arbitrate_locked(job_id=active.job_id, trigger=trigger)
+            needs_checkpoint = res.changed and res.job.status in TERMINAL_STATUSES
+            outcome = DisplayControlOutcome(
+                ok=res.ok,
+                state=res.job.status.value,
+                job_mode=res.job.mode.value,
+                default_mode=default_mode,
+            )
+
+        if needs_checkpoint:
+            await self._run_passive_checkpoint()
+        return outcome
 
     async def set_default_mode(
         self,

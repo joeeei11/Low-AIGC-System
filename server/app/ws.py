@@ -3,9 +3,12 @@ from __future__ import annotations
 import asyncio
 import secrets
 import time
+from collections.abc import Callable
 from typing import Any
 
 from app.models import SnapshotData
+
+EventListener = Callable[[str, dict[str, Any]], None]
 
 
 def generate_boot_id() -> str:
@@ -27,6 +30,15 @@ class EventHub:
         self._seq: int = 1
         self._max_queue_size = max_queue_size
         self._clients: set[asyncio.Queue[dict[str, Any] | None]] = set()
+        self._listeners: list[EventListener] = []
+
+    def add_listener(self, listener: EventListener) -> None:
+        if listener not in self._listeners:
+            self._listeners.append(listener)
+
+    def remove_listener(self, listener: EventListener) -> None:
+        if listener in self._listeners:
+            self._listeners.remove(listener)
 
     @property
     def current_seq(self) -> int:
@@ -86,6 +98,8 @@ class EventHub:
                 queue.put_nowait(None)
             except asyncio.QueueFull:
                 pass
+        for listener in list(self._listeners):
+            listener(event, payload)
         return self._seq
 
     def close_all_locked(self) -> None:

@@ -6,7 +6,7 @@
 - 中文文本分片（自然段 → 句末标点 → 安全长度，保留原分隔符）、单任务 FIFO 队列与结构保真拼装；
 - `app/budget.py`：`ContextBudgetManager` 上下文预算管理器（有效窗口 `min(n_ctx, quality_window_tokens)`、预算公式 `T_request + T_output + T_margin <= T_context`、提交切分与执行前精确复核/分片子请求、以及默认关闭的可选上文锚点与重复前缀剔除）；
 - `app/inference/`：统一推理引擎抽象层，提供面向本地 `llama-server` 的 `LlamaServerAdapter`（含 3 档改写预设与防思考参数、适配器边界直接丢弃 `reasoning_content`、每请求独立流式状态机 `ThinkingFilter`、`/props` 与 `/apply-template`+`/tokenize` 精确预算及 `timings`/`usage`/降级 `/tokenize` 计数、取消即时关闭 `httpx` 流式连接）与用于测试的 `FakeInferenceEngine`，预留二期 RKLLM 适配器；
-- `app/transport/`：显示终端传输抽象层（后续接入 USB 串口 JSON-Lines，预留 Wi-Fi）；
+- `app/transport/`：与物理介质解耦的显示终端传输层与双向 JSON-Lines 协议（`base.py` 传输抽象与内存环回通道、`jsonl_protocol.py` 1024 B 行缓冲帧过滤与 ≤ 512 B 紧凑编解码、`serial_transport.py` `115200 8N1` 无复位 USB 串口与被动 `ping` 自动发现、`display_link.py` 2 s 心跳 / 6 s 离线判定 / 重连全量快照 / 250 ms 流式节流与 `cmd`/`ack` 仲裁闭环；预留 Wi-Fi 扩展点）；
 - `app/db.py`：SQLite 持久化（WAL、`busy_timeout=5000ms`、`foreign_keys=ON`、`PRAGMA user_version=1` 迁移、原子幂等分片提交事务与被动检查点）；
 - `app/ws.py`：`EventHub`（每次启动生成 `boot_id`、内存单调 `seq`、临界区快照注册与事件广播）；
 - `app/arbitrator.py`：改写任务状态迁移表与优先级纯裁决模块（终态不可逆、`cancel` 优先于 `pause`、末片完成优先于 `pausing`、幂等与启动恢复规则）；

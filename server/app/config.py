@@ -52,6 +52,12 @@ class AppConfig:
     llama_model_name: str = "qwen3-merged-aigc_zhv3-Q4_K_M.gguf"
     engine_health_poll_interval_s: float = 2.0
     display_transport: str = "usb_serial"
+    display_serial_port: str | None = None
+    display_baudrate: int = 115200
+    display_heartbeat_interval_s: float = 2.0
+    display_offline_timeout_s: float = 6.0
+    display_job_state_throttle_s: float = 0.25
+    display_discovery_listen_s: float = 2.5
     display_connected: bool = False
     web_dir: str | None = None
 
@@ -105,6 +111,12 @@ class AppConfig:
             ),
             display_transport=os.getenv(
                 "AIGC_DISPLAY_TRANSPORT", defaults.display_transport
+            ),
+            display_serial_port=os.getenv(
+                "AIGC_DISPLAY_SERIAL_PORT", defaults.display_serial_port
+            ),
+            display_baudrate=int(
+                os.getenv("AIGC_DISPLAY_BAUDRATE", str(defaults.display_baudrate))
             ),
             web_dir=os.getenv("AIGC_WEB_DIR", defaults.web_dir),
         )
