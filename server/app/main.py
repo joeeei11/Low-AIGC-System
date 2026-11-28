@@ -2,10 +2,14 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+import mimetypes
+from pathlib import Path
 from typing import Any
 
 import anyio
 from fastapi import FastAPI, HTTPException, Query, WebSocket, WebSocketDisconnect
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
 
 from app.config import AppConfig
 from app.db import SQLiteRepository
@@ -204,6 +208,50 @@ def create_app(
                 tg.start_soon(_receiver)
         finally:
             orchestrator.unregister_ws_client_nowait(queue)
+
+    # --- Static Workbench Hosting (offline native HTML/CSS/JS, zero Node build) ---
+    mimetypes.add_type("application/javascript", ".js")
+    mimetypes.add_type("text/css", ".css")
+
+    web_root = (
+        Path(cfg.web_dir).resolve()
+        if cfg.web_dir is not None
+        else Path(__file__).resolve().parents[2] / "web"
+    )
+    application.state.web_root = web_root
+
+    def _serve_web_file(filename: str, media_type: str) -> FileResponse:
+        target = web_root / filename
+        if not target.is_file():
+            raise HTTPException(status_code=404, detail="工作台静态资源不存在")
+        return FileResponse(
+            target,
+            media_type=media_type,
+            headers={"Cache-Control": "no-cache"},
+        )
+
+    @application.get("/", include_in_schema=False)
+    async def workbench_index() -> FileResponse:
+        return _serve_web_file("index.html", "text/html; charset=utf-8")
+
+    @application.get("/styles.css", include_in_schema=False)
+    async def workbench_styles() -> FileResponse:
+        return _serve_web_file("styles.css", "text/css; charset=utf-8")
+
+    @application.get("/state.js", include_in_schema=False)
+    async def workbench_state_js() -> FileResponse:
+        return _serve_web_file("state.js", "application/javascript; charset=utf-8")
+
+    @application.get("/app.js", include_in_schema=False)
+    async def workbench_app_js() -> FileResponse:
+        return _serve_web_file("app.js", "application/javascript; charset=utf-8")
+
+    if web_root.is_dir():
+        application.mount(
+            "/static",
+            StaticFiles(directory=str(web_root)),
+            name="workbench-static",
+        )
 
     return application
 
