@@ -1,0 +1,357 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>离线中文改写工作台 · Edge AIGC Rewriter</title>
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Top Header: Brand + Device/Link Status Pills -->
+    <header class="topbar">
+      <div class="topbar-brand">
+        <div class="brand-mark" aria-hidden="true">文</div>
+        <div>
+          <h1 class="brand-title">离线中文改写工作台</h1>
+          <p class="brand-subtitle">边缘推理节点 · 本地流式改写 · 隐私正文不出局域网</p>
+        </div>
+      </div>
+
+      <div class="status-group" aria-label="系统与链路状态">
+        <span id="pill-engine" class="status-pill pill-loading" title="推理引擎状态">
+          <span class="dot"></span>
+          <span id="pill-engine-text">引擎：加载中</span>
+        </span>
+        <span id="pill-display" class="status-pill pill-neutral" title="显示终端连接状态">
+          <span class="dot"></span>
+          <span id="pill-display-text">显示终端：未连接</span>
+        </span>
+        <span id="pill-ws" class="status-pill pill-warning" title="工作台实时同步链路" aria-live="polite">
+          <span class="dot"></span>
+          <span id="pill-ws-text">同步中…</span>
+        </span>
+      </div>
+    </header>
+
+    <!-- Global Default Rewrite Mode Control Bar -->
+    <section class="card default-mode-bar" aria-labelledby="default-mode-heading">
+      <div class="default-mode-info">
+        <div class="default-mode-title-row">
+          <h2 id="default-mode-heading" class="section-title">全局默认改写模式</h2>
+          <span class="scope-badge">新任务生效，不影响当前及排队任务</span>
+        </div>
+        <p id="default-mode-sync-note" class="muted-text">
+          控制未单独指定模式的新提交任务；与显示终端双向实时同步。
+        </p>
+      </div>
+      <div class="segmented-control" role="radiogroup" aria-label="全局默认改写模式">
+        <button type="button" class="seg-btn" data-default-mode="conservative" aria-pressed="false">
+          保守润色
+        </button>
+        <button type="button" class="seg-btn active" data-default-mode="standard" aria-pressed="true">
+          标准降AI
+        </button>
+        <button type="button" class="seg-btn" data-default-mode="deep" aria-pressed="false">
+          深度改写
+        </button>
+      </div>
+    </section>
+
+    <!-- Main Two-Column Workbench Workspace -->
+    <main class="workspace-grid">
+      <!-- Left Column: Source Input & Job Submission -->
+      <section class="card panel composer-panel" aria-labelledby="composer-heading">
+        <div class="panel-header">
+          <div>
+            <h2 id="composer-heading" class="panel-title">待改写原文</h2>
+            <p class="panel-hint">自动按上下文预算切分文本分片，保留原段落结构</p>
+          </div>
+          <div id="char-counter" class="char-counter" aria-live="polite">0 / 20000 字</div>
+        </div>
+
+        <div id="char-limit-warning" class="inline-alert alert-danger hidden" role="alert">
+          原文已超出单次 20000 字上限，请分段或精简后再提交。
+        </div>
+
+        <label for="source-textarea" class="sr-only">输入或粘贴待改写的中文原文</label>
+        <textarea
+          id="source-textarea"
+          class="editor-textarea"
+          placeholder="在此粘贴需要润色或改写的中文稿件（支持多段落长文，最高 20000 字）……"
+          spellcheck="false"
+        ></textarea>
+
+        <div class="composer-controls">
+          <div class="job-mode-picker">
+            <label for="submit-mode-select" class="field-label">本次任务改写模式</label>
+            <select id="submit-mode-select" class="select-input">
+              <option value="">跟随默认（当前：标准降AI）</option>
+              <option value="conservative">仅本次：保守润色</option>
+              <option value="standard">仅本次：标准降AI</option>
+              <option value="deep">仅本次：深度改写</option>
+            </select>
+          </div>
+
+          <div class="button-group">
+            <button type="button" id="btn-clear-input" class="btn btn-secondary">
+              清空输入
+            </button>
+            <button type="button" id="btn-submit-job" class="btn btn-primary" disabled>
+              提交改写任务
+            </button>
+          </div>
+        </div>
+
+        <div id="submit-feedback" class="inline-alert hidden" role="status" aria-live="polite"></div>
+      </section>
+
+      <!-- Right Column: Live Streaming Output & Job Controls -->
+      <section class="card panel output-panel" aria-labelledby="output-heading">
+        <div class="panel-header">
+          <div class="output-title-wrap">
+            <h2 id="output-heading" class="panel-title">实时改写结果</h2>
+            <div class="job-badges">
+              <span id="active-status-pill" class="status-pill pill-neutral">空闲</span>
+              <span id="active-mode-badge" class="mode-badge hidden">锁定模式：标准降AI</span>
+              <span id="active-budget-badge" class="meta-badge hidden">精确预算</span>
+            </div>
+          </div>
+          <button type="button" id="btn-active-warnings" class="warning-pill hidden" title="点击查看质量警告详情">
+            ⚠ <span id="active-warnings-count">0</span> 项质量警告
+          </button>
+        </div>
+
+        <!-- Progress & Speed Telemetry -->
+        <div class="telemetry-box">
+          <div class="progress-row">
+            <span id="progress-label" class="progress-label">暂无运行中的改写任务</span>
+            <span id="progress-pct-text" class="progress-pct">0%</span>
+          </div>
+          <div class="progress-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="progress-bar-track">
+            <div id="progress-bar-fill" class="progress-fill" style="width: 0%;"></div>
+          </div>
+
+          <div class="metrics-grid">
+            <div class="metric-item">
+              <span class="metric-label">估算实时速度</span>
+              <span id="metric-tok-est" class="metric-value">≈ 0.0 tok/s <small>(估算)</small></span>
+            </div>
+            <div class="metric-item">
+              <span class="metric-label">真实平均速度</span>
+              <span id="metric-tok-avg" class="metric-value">0.0 tok/s</span>
+            </div>
+            <div class="metric-item">
+              <span class="metric-label">实际推理耗时</span>
+              <span id="metric-duration" class="metric-value">0.0 s</span>
+            </div>
+          </div>
+        </div>
+
+        <div id="active-error-banner" class="inline-alert alert-danger hidden" role="alert"></div>
+        <div id="preview-complete-banner" class="inline-alert alert-success hidden" role="status">
+          当前显示最近完成的改写结果，可直接复制或点击「查看详情」核对质量警告。
+        </div>
+
+        <!-- Streamed Output Surface -->
+        <div class="output-surface" id="live-output-surface" aria-live="polite">
+          <div id="live-output-empty" class="empty-placeholder">
+            提交改写任务后，过滤思考内容后的改写正文将在此逐字流式呈现。
+          </div>
+          <div id="live-output-content" class="output-text hidden">
+            <span id="live-output-committed"></span><span id="live-output-streaming" class="streaming-segment"></span><span id="streaming-cursor" class="streaming-cursor hidden" aria-hidden="true"></span>
+          </div>
+        </div>
+
+        <!-- Task Controls + Copy -->
+        <div class="output-actions">
+          <div class="button-group">
+            <button type="button" id="btn-pause" class="btn btn-secondary" disabled>
+              暂停
+            </button>
+            <button type="button" id="btn-resume" class="btn btn-secondary" disabled>
+              继续
+            </button>
+            <button type="button" id="btn-cancel" class="btn btn-danger-outline" disabled>
+              取消任务
+            </button>
+          </div>
+          <div class="button-group">
+            <button type="button" id="btn-view-active-detail" class="btn btn-ghost hidden">
+              查看详情
+            </button>
+            <button type="button" id="btn-copy-output" class="btn btn-primary" disabled>
+              复制结果
+            </button>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <!-- Bottom Section: Queue & Recent Jobs -->
+    <section class="card history-section" aria-labelledby="history-heading">
+      <div class="history-header">
+        <div>
+          <div class="history-title-row">
+            <h2 id="history-heading" class="panel-title">队列与最近任务</h2>
+            <span id="queue-count-badge" class="meta-badge">排队中 0</span>
+          </div>
+          <p class="panel-hint">
+            点击任意任务查看完整原文、改写结果与逐分片质量警告；每篇任务严格保留提交时锁定的改写模式。
+          </p>
+        </div>
+
+        <div class="history-header-actions">
+          <button type="button" id="btn-clear-history" class="btn btn-danger-outline">
+            清空已结束任务正文
+          </button>
+          <span class="privacy-note">仅清理已完成/取消/失败任务正文，不影响进行中与排队任务</span>
+        </div>
+      </div>
+
+      <div class="history-columns">
+        <div class="history-column">
+          <h3 class="sublist-title">当前活跃与排队任务</h3>
+          <ul id="active-queue-list" class="job-list" aria-label="活跃与排队任务列表">
+            <li class="job-list-empty">当前没有运行中或排队中的任务</li>
+          </ul>
+        </div>
+
+        <div class="history-column">
+          <h3 class="sublist-title">最近已结束任务</h3>
+          <ul id="recent-jobs-list" class="job-list" aria-label="最近已结束任务列表">
+            <li class="job-list-empty">暂无已结束的历史任务</li>
+          </ul>
+        </div>
+      </div>
+    </section>
+
+    <!-- Footer: Cumulative Stats Bar + Node IP -->
+    <footer class="stats-footer" aria-label="历史累计统计与节点信息">
+      <div class="stats-strip">
+        <div class="stat-chip">
+          <span class="stat-label">累计完成任务</span>
+          <strong id="stat-total-jobs">0</strong>
+        </div>
+        <div class="stat-chip">
+          <span class="stat-label">累计改写字数</span>
+          <strong id="stat-total-chars">0</strong>
+        </div>
+        <div class="stat-chip">
+          <span class="stat-label">累计平均速度</span>
+          <strong id="stat-avg-speed">0.0 tok/s</strong>
+        </div>
+        <div class="stat-chip">
+          <span class="stat-label">最近任务耗时</span>
+          <strong id="stat-last-duration">0.0 s</strong>
+        </div>
+        <div class="stat-chip">
+          <span class="stat-label">推理节点 IP</span>
+          <strong id="stat-node-ip">—</strong>
+        </div>
+      </div>
+      <p class="footer-note">
+        定位为本地离线中文写作润色与表达辅助工具；历史统计来自累计计数表，不受历史裁剪影响。
+      </p>
+    </footer>
+  </div>
+
+  <!-- Job Detail Modal (GET /api/jobs/{job_id}) -->
+  <div id="detail-modal-backdrop" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="detail-modal-title">
+    <div class="modal-dialog">
+      <div class="modal-header">
+        <div>
+          <div class="detail-title-row">
+            <h2 id="detail-modal-title" class="panel-title">任务详情</h2>
+            <span id="detail-status-pill" class="status-pill pill-neutral">—</span>
+            <span id="detail-mode-badge" class="mode-badge">—</span>
+            <span id="detail-budget-badge" class="meta-badge">—</span>
+          </div>
+          <p id="detail-meta-line" class="panel-hint"></p>
+        </div>
+        <button type="button" id="btn-close-detail" class="btn btn-ghost modal-close" aria-label="关闭详情">
+          ✕
+        </button>
+      </div>
+
+      <div class="modal-body">
+        <div id="detail-loading" class="empty-placeholder hidden">正在加载任务详情…</div>
+        <div id="detail-error" class="inline-alert alert-danger hidden" role="alert"></div>
+
+        <div id="detail-content" class="hidden">
+          <div id="detail-job-error" class="inline-alert alert-danger hidden"></div>
+          <div id="detail-cleared-notice" class="inline-alert alert-warning hidden">
+            该任务正文已清理（has_text = false），仅保留任务元数据、分片质量警告与 Token 统计。
+          </div>
+
+          <div class="detail-actions-bar">
+            <div class="button-group">
+              <button type="button" id="btn-detail-copy-output" class="btn btn-primary">
+                复制改写结果
+              </button>
+              <button type="button" id="btn-detail-copy-source" class="btn btn-secondary">
+                复制原文
+              </button>
+            </div>
+            <div id="detail-control-actions" class="button-group"></div>
+          </div>
+
+          <div class="detail-texts-grid">
+            <div class="text-box">
+              <div class="text-box-header">
+                <h3>原文</h3>
+                <span id="detail-source-chars" class="muted-text"></span>
+              </div>
+              <pre id="detail-source-text" class="text-pre"></pre>
+            </div>
+            <div class="text-box">
+              <div class="text-box-header">
+                <h3>改写结果</h3>
+                <span id="detail-output-chars" class="muted-text"></span>
+              </div>
+              <pre id="detail-output-text" class="text-pre"></pre>
+            </div>
+          </div>
+
+          <div class="segments-section">
+            <div class="segments-header">
+              <h3>逐分片详情与质量警告</h3>
+              <span id="detail-warnings-summary" class="muted-text"></span>
+            </div>
+            <div id="detail-segments-list" class="segments-list"></div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Clear History Texts Confirmation Modal -->
+  <div id="clear-modal-backdrop" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="clear-modal-title">
+    <div class="modal-dialog modal-dialog-sm">
+      <div class="modal-header">
+        <h2 id="clear-modal-title" class="panel-title">确认清空已结束任务正文？</h2>
+        <button type="button" id="btn-close-clear-modal" class="btn btn-ghost modal-close" aria-label="关闭">
+          ✕
+        </button>
+      </div>
+      <div class="modal-body">
+        <p class="confirm-text">
+          此操作仅清除 <strong>已完成 / 已取消 / 失败</strong> 任务的原文、分片原文与改写正文（正文置空后无法再查看或复制），但会保留历史累计统计与元数据。
+        </p>
+        <p class="confirm-safe-note">
+          正在运行、已暂停与排队中的任务不会被触碰。
+        </p>
+        <div class="modal-footer-actions">
+          <button type="button" id="btn-cancel-clear" class="btn btn-secondary">取消</button>
+          <button type="button" id="btn-confirm-clear" class="btn btn-danger">确认清空正文</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Toast Stack -->
+  <div id="toast-container" class="toast-container" aria-live="polite" aria-atomic="true"></div>
+
+  <script type="module" src="/app.js"></script>
+</body>
+</html>
