@@ -1,0 +1,122 @@
+menu "Edge AIGC Display Terminal (LCSC SZPI ESP32-C3)"
+
+config SZPI_FW_VERSION
+    string "Firmware version reported in ping frames"
+    default "0.1.0"
+
+menu "UART0 Business Channel (CH343P USB-UART Bridge)"
+    config SZPI_UART_PORT
+        int "UART port number"
+        range 0 1
+        default 0
+
+    config SZPI_UART_TX_GPIO
+        int "UART TX GPIO (ESP32-C3 U0TXD = GPIO21)"
+        range 0 21
+        default 21
+
+    config SZPI_UART_RX_GPIO
+        int "UART RX GPIO (ESP32-C3 U0RXD = GPIO20)"
+        range 0 21
+        default 20
+
+    config SZPI_UART_BAUD_RATE
+        int "UART baud rate"
+        default 115200
+
+    config SZPI_UART_RX_BUF_SIZE
+        int "UART RX ring buffer size (bytes)"
+        range 2048 4096
+        default 2048
+endmenu
+
+menu "I2C Bus, PCA9557 IO Expander & FT6336 Touch"
+    config SZPI_I2C_PORT
+        int "I2C port number"
+        range 0 0
+        default 0
+
+    config SZPI_I2C_SDA_GPIO
+        int "I2C SDA GPIO (SZPI ESP32-C3 default: GPIO0)"
+        range 0 21
+        default 0
+
+    config SZPI_I2C_SCL_GPIO
+        int "I2C SCL GPIO (SZPI ESP32-C3 default: GPIO1)"
+        range 0 21
+        default 1
+
+    config SZPI_I2C_FREQ_HZ
+        int "I2C clock frequency (Hz)"
+        default 400000
+
+    config SZPI_PCA9557_I2C_ADDR
+        hex "PCA9557 7-bit I2C address"
+        default 0x19
+
+    config SZPI_FT6336_I2C_ADDR
+        hex "FT6336 capacitive touch 7-bit I2C address"
+        default 0x38
+endmenu
+
+menu "ST7789 240x320 SPI LCD & Backlight"
+    config SZPI_LCD_SPI_SCLK_GPIO
+        int "LCD SPI SCLK GPIO (SZPI ESP32-C3 default: GPIO3)"
+        range 0 21
+        default 3
+
+    config SZPI_LCD_SPI_MOSI_GPIO
+        int "LCD SPI MOSI GPIO (SZPI ESP32-C3 default: GPIO5)"
+        range 0 21
+        default 5
+
+    config SZPI_LCD_DC_GPIO
+        int "LCD DC GPIO (SZPI ESP32-C3 default: GPIO6)"
+        range 0 21
+        default 6
+
+    config SZPI_LCD_CS_VIA_PCA9557
+        bool "Drive LCD CS via PCA9557 IO0 (standard SZPI wiring)"
+        default y
+
+    config SZPI_LCD_CS_GPIO
+        int "Direct LCD CS GPIO (-1 if using PCA9557)"
+        range -1 21
+        default -1
+
+    config SZPI_LCD_RST_GPIO
+        int "LCD Reset GPIO (-1 if tied to system reset)"
+        range -1 21
+        default -1
+
+    config SZPI_LCD_BL_GPIO
+        int "LCD Backlight PWM GPIO (SZPI ESP32-C3 default: GPIO2)"
+        range -1 21
+        default 2
+
+    config SZPI_LCD_BL_ACTIVE_LOW
+        bool "Backlight pin is active-low"
+        default y
+
+    config SZPI_LCD_BL_BRIGHTNESS_PCT
+        int "Default backlight brightness (%)"
+        range 10 100
+        default 80
+
+    config SZPI_LCD_DRAW_BUF_LINES
+        int "LVGL partial draw buffer lines (10 lines = 4.8 KB RGB565)"
+        range 10 20
+        default 10
+endmenu
+
+menu "Diagnostics & SRAM Budget Guard"
+    config SZPI_HEAP_MIN_FREE_WARN_BYTES
+        int "Minimum free internal SRAM warning threshold (bytes)"
+        default 65536
+
+    config SZPI_HEAP_MONITOR_INTERVAL_MS
+        int "Periodic SRAM heap report interval (ms)"
+        default 10000
+endmenu
+
+endmenu
