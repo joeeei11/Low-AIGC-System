@@ -202,6 +202,7 @@ class Orchestrator:
         self._job_available = asyncio.Event()
         self._worker_task: asyncio.Task[None] | None = None
         self._checkpoint_task: asyncio.Task[None] | None = None
+        self._health_poll_task: asyncio.Task[None] | None = None
         self._stopping = False
         self.checkpoint_count: int = 0
 
@@ -236,6 +237,9 @@ class Orchestrator:
         self._checkpoint_task = asyncio.create_task(
             self._checkpoint_loop(), name="sqlite-wal-checkpoint"
         )
+        self._health_poll_task = asyncio.create_task(
+            self._engine_health_poll_loop(), name="engine-health-poll"
+        )
 
     async def stop(self) -> None:
         self._stopping = True
@@ -247,7 +251,12 @@ class Orchestrator:
 
         tasks: list[asyncio.Task[Any]] = [
             t
-            for t in (stream_task, self._worker_task, self._checkpoint_task)
+            for t in (
+                stream_task,
+                self._worker_task,
+                self._checkpoint_task,
+                self._health_poll_task,
+            )
             if t is not None
         ]
         for task in tasks:
@@ -376,12 +385,28 @@ class Orchestrator:
             queue_len=queue_len,
         )
 
+    def _set_engine_state_locked(self, engine_state: EngineState) -> bool:
+        """Update `_engine_state` under `state_lock` and broadcast `device_status` on change."""
+        if engine_state == self._engine_state:
+            return False
+        self._engine_state = engine_state
+        self.event_hub.broadcast_locked(
+            "device_status",
+            {
+                "engine_state": self._engine_state.value,
+                "display_connected": self._display_connected,
+                "display_transport": self._display_transport,
+                "node_ip": self._node_ip,
+            },
+        )
+        return True
+
     # --- Public query APIs ---
 
     async def get_health(self) -> HealthResponse:
         status = await self.budget_manager.refresh_status()
         async with self.state_lock:
-            self._engine_state = status.engine_state
+            self._set_engine_state_locked(status.engine_state)
             return HealthResponse(
                 ok=True,
                 boot_id=self.event_hub.boot_id,
@@ -469,7 +494,7 @@ class Orchestrator:
 
         now_ts = int(time.time())
         async with self.state_lock:
-            self._engine_state = plan.status.engine_state
+            self._set_engine_state_locked(plan.status.engine_state)
             job_id = self.repo.next_job_id(now_ts)
             job = self.repo.create_job_with_segments(
                 job_id=job_id,
@@ -812,7 +837,7 @@ class Orchestrator:
                 or current.budget_source != BudgetSource.ESTIMATE
             ):
                 return
-            self._engine_state = rebudget.status.engine_state
+            self._set_engine_state_locked(rebudget.status.engine_state)
             updated_job = self.repo.replace_pending_segments_for_rebudget(
                 job_id=job_id,
                 segments=[
@@ -1245,3 +1270,45 @@ class Orchestrator:
                 await self._run_passive_checkpoint()
             except Exception:
                 logger.exception("Periodic wal_checkpoint(PASSIVE) failed")
+
+    # --- Periodic engine /health polling (spec.md Section 2 & 12) ---
+
+    async def _poll_engine_health_once(self) -> None:
+        try:
+            new_state = await self.engine.check_health()
+        except Exception as exc:
+            logger.warning(
+                "Engine health poll error; mapping to error state err=%s",
+                type(exc).__name__,
+            )
+            new_state = EngineState.ERROR
+
+        prev_state = self._engine_state
+        if new_state == EngineState.READY and prev_state != EngineState.READY:
+            # Engine recovered to READY -> re-read /props for real n_ctx
+            status = await self.budget_manager.refresh_status()
+            new_state = status.engine_state
+            logger.info(
+                "Engine recovered to ready; refreshed context n_ctx=%d effective=%d warnings=%d",
+                status.n_ctx,
+                status.effective_context_tokens,
+                len(status.warnings),
+            )
+        elif new_state != prev_state:
+            self.budget_manager.update_engine_state(new_state)
+
+        if new_state != prev_state:
+            await self.update_device_status(engine_state=new_state)
+
+    async def _engine_health_poll_loop(self) -> None:
+        interval = max(0.01, self.config.engine_health_poll_interval_s)
+        while not self._stopping:
+            await asyncio.sleep(interval)
+            if self._stopping:
+                break
+            try:
+                await self._poll_engine_health_once()
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                logger.exception("Periodic engine health poll failed")
