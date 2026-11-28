@@ -375,20 +375,20 @@ class Orchestrator:
             ):
                 self._active_runtime.current_segment_text = ""
                 self._active_runtime.tok_per_sec_est = 0.0
-        elif decision.next_status in TERMINAL_STATUSES:
-            if (
-                self._active_runtime is not None
-                and self._active_runtime.job_id == job_id
-            ):
-                self._active_runtime = None
+        elif (
+            decision.next_status in TERMINAL_STATUSES
+            and self._active_runtime is not None
+            and self._active_runtime.job_id == job_id
+        ):
+            self._active_runtime = None
 
-        if decision.abort_stream:
-            if (
-                self._active_stream_task is not None
-                and self._active_stream_job_id == job_id
-                and not self._active_stream_task.done()
-            ):
-                self._active_stream_task.cancel()
+        if (
+            decision.abort_stream
+            and self._active_stream_task is not None
+            and self._active_stream_job_id == job_id
+            and not self._active_stream_task.done()
+        ):
+            self._active_stream_task.cancel()
 
         if decision.should_wake_worker:
             self._job_available.set()
@@ -954,8 +954,9 @@ class Orchestrator:
                         ) from exc
 
                     if isinstance(event, StreamDeltaEvent):
-                        if event.delta:
-                            got_first_token = True
+                        if not event.delta:
+                            continue
+                        got_first_token = True
                         sub_chunks.append(event.delta)
                         self._speed_tracker.record_delta(
                             len(event.delta), timestamp=event.timestamp
@@ -1219,6 +1220,17 @@ class Orchestrator:
                         ):
                             self._active_runtime = _ActiveRuntime(job_id=job_id)
                         self._active_runtime.current_segment_text = ""
+                        if attempt > 0:
+                            self._active_runtime.tok_per_sec_est = 0.0
+                            self.event_hub.broadcast_locked(
+                                "token_delta",
+                                {
+                                    "job_id": job_id,
+                                    "seg_index": seg.seg_index,
+                                    "delta": "",
+                                    "tok_per_sec_est": 0.0,
+                                },
+                            )
 
                         stream_task = asyncio.create_task(
                             self._stream_segment(
@@ -1508,7 +1520,7 @@ class Orchestrator:
 
         except asyncio.CancelledError:
             raise
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001
             logger.warning(
                 "Job failed job_id=%s err_type=%s",
                 job_id,
@@ -1556,7 +1568,7 @@ class Orchestrator:
     async def _poll_engine_health_once(self) -> None:
         try:
             new_state = await self.engine.check_health()
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001
             logger.warning(
                 "Engine health poll error; mapping to error state err=%s",
                 type(exc).__name__,

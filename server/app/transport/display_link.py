@@ -260,7 +260,7 @@ class DisplayLinkManager:
                     self._framer.reset()
                 except asyncio.CancelledError:
                     raise
-                except Exception:
+                except Exception:  # noqa: BLE001
                     logger.debug(
                         "Display transport open retry in %.2fs", self._reconnect_retry_s
                     )
@@ -271,7 +271,7 @@ class DisplayLinkManager:
                 chunk = await self._transport.read_chunk(1024)
             except asyncio.CancelledError:
                 raise
-            except Exception:
+            except Exception:  # noqa: BLE001
                 logger.warning("Display transport read failed; closing for reconnect")
                 with contextlib.suppress(Exception):
                     await self._transport.close()

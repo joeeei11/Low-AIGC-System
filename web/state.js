@@ -217,9 +217,11 @@ function applyTokenDelta(state, msg) {
     return { ...state, last_seq: msg.seq };
   }
   const delta = typeof msg.delta === "string" ? msg.delta : "";
+  const nextCurrentSegmentText =
+    msg.delta === "" ? "" : (active.current_segment_text || "") + delta;
   const nextActive = {
     ...active,
-    current_segment_text: (active.current_segment_text || "") + delta,
+    current_segment_text: nextCurrentSegmentText,
     tok_per_sec_est:
       typeof msg.tok_per_sec_est === "number"
         ? msg.tok_per_sec_est
@@ -299,13 +301,15 @@ function applyJobUpdated(state, msg) {
       sameActive && incoming.status !== "paused"
         ? nextActive.tok_per_sec_est ?? 0
         : 0;
-    const baseBudget = sameActive ? nextActive.budget_source || "engine" : incoming.budget_source || "engine";
+    const baseBudget = sameActive
+      ? nextActive.budget_source ?? null
+      : incoming.budget_source ?? null;
 
     nextActive = {
       ...(sameActive ? nextActive : {}),
       ...incoming,
       queue_position: null,
-      budget_source: incoming.budget_source || baseBudget,
+      budget_source: incoming.budget_source ?? baseBudget,
       output_text: incoming.output_text !== undefined ? incoming.output_text : baseOutput,
       current_segment_text:
         incoming.status === "paused" ? "" : baseCurrent,
@@ -315,16 +319,20 @@ function applyJobUpdated(state, msg) {
   } else if (TERMINAL_STATUSES.has(incoming.status)) {
     nextQueue = normalizeQueue(nextQueue);
     if (nextActive && nextActive.job_id === incoming.job_id) {
-      const finalOutputText =
-        nextActive.output_text ||
-        nextActive.current_segment_text ||
-        "";
+      const finalOutputText = nextActive.output_text || "";
       nextPreview = {
         ...incoming,
         queue_position: null,
         output_text: finalOutputText,
       };
       nextActive = null;
+    } else if (nextPreview && nextPreview.job_id === incoming.job_id) {
+      nextPreview = {
+        ...nextPreview,
+        ...incoming,
+        queue_position: null,
+        output_text: nextPreview.output_text || "",
+      };
     }
     nextRecent = upsertRecentJob(nextRecent, incoming);
   }

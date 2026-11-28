@@ -414,3 +414,206 @@ test("getControlCapabilities matches transition table across all job statuses", 
     });
   }
 });
+
+test("token_delta with empty delta resets current_segment_text on segment retry", () => {
+  let state = applyWsMessage(
+    createInitialState(),
+    makeSnapshotMsg({
+      seq: 1,
+      data: {
+        active_job: {
+          ...makeJobSummary({ job_id: "job_retry", status: "running", seg_done: 0, seg_total: 2, control_version: 2 }),
+          budget_source: "engine",
+          tok_per_sec_est: 0,
+          output_text: "",
+          current_segment_text: "",
+        },
+      },
+    })
+  ).state;
+
+  state = applyWsMessage(state, {
+    seq: 2,
+    event: "token_delta",
+    job_id: "job_retry",
+    seg_index: 0,
+    delta: "截断前的废弃输出",
+    tok_per_sec_est: 10.2,
+  }).state;
+  assert.equal(state.active_job.current_segment_text, "截断前的废弃输出");
+
+  // Retry starts -> server emits delta="" to clear discarded attempt 0 preview
+  state = applyWsMessage(state, {
+    seq: 3,
+    event: "token_delta",
+    job_id: "job_retry",
+    seg_index: 0,
+    delta: "",
+    tok_per_sec_est: 0,
+  }).state;
+  assert.equal(state.active_job.current_segment_text, "");
+  assert.equal(state.active_job.tok_per_sec_est, 0);
+
+  // Attempt 1 tokens start cleanly without concatenating discarded attempt 0 text
+  state = applyWsMessage(state, {
+    seq: 4,
+    event: "token_delta",
+    job_id: "job_retry",
+    seg_index: 0,
+    delta: "重试后的完整改写",
+    tok_per_sec_est: 11.5,
+  }).state;
+  assert.equal(state.active_job.current_segment_text, "重试后的完整改写");
+});
+
+test("cancelled or failed active job never copies uncommitted current_segment_text into last_result_preview", () => {
+  for (const terminalStatus of ["cancelled", "failed"]) {
+    let state = applyWsMessage(
+      createInitialState(),
+      makeSnapshotMsg({
+        seq: 1,
+        data: {
+          active_job: {
+            ...makeJobSummary({ job_id: "job_abort", status: "running", seg_done: 0, seg_total: 2, control_version: 2 }),
+            budget_source: "engine",
+            tok_per_sec_est: 8.0,
+            output_text: "",
+            current_segment_text: "未落盘的半截流式文本",
+          },
+        },
+      })
+    ).state;
+
+    state = applyWsMessage(state, {
+      seq: 2,
+      event: "job_updated",
+      job: makeJobSummary({
+        job_id: "job_abort",
+        status: terminalStatus,
+        seg_done: 0,
+        seg_total: 2,
+        control_version: 3,
+        finished_at: 1795710050,
+        error: terminalStatus === "failed" ? "推理首字超时" : null,
+      }),
+      queue_len: 0,
+    }).state;
+
+    assert.equal(state.active_job, null);
+    assert.equal(state.last_result_preview.job_id, "job_abort");
+    assert.equal(state.last_result_preview.status, terminalStatus);
+    assert.equal(state.last_result_preview.output_text, "");
+  }
+});
+
+test("promoting queued job without budget_source leaves budget_source null instead of mislabeling as engine", () => {
+  let state = applyWsMessage(
+    createInitialState(),
+    makeSnapshotMsg({
+      seq: 1,
+      data: {
+        queue: [
+          makeJobSummary({
+            job_id: "job_q1",
+            status: "queued",
+            queue_position: 1,
+            control_version: 1,
+          }),
+        ],
+      },
+    })
+  ).state;
+
+  // job_updated carries JobSummary (which does not include budget_source)
+  state = applyWsMessage(state, {
+    seq: 2,
+    event: "job_updated",
+    job: makeJobSummary({
+      job_id: "job_q1",
+      status: "running",
+      queue_position: null,
+      control_version: 2,
+    }),
+    queue_len: 0,
+  }).state;
+
+  assert.equal(state.active_job.job_id, "job_q1");
+  assert.equal(state.active_job.budget_source, null);
+
+  // Subsequent job_updated for same active job preserves null until snapshot provides authoritative value
+  state = applyWsMessage(state, {
+    seq: 3,
+    event: "job_updated",
+    job: makeJobSummary({
+      job_id: "job_q1",
+      status: "pausing",
+      queue_position: null,
+      control_version: 3,
+    }),
+    queue_len: 0,
+  }).state;
+  assert.equal(state.active_job.budget_source, null);
+});
+
+test("HTTP cancel before WS job_updated merges authoritative finished_at, duration_s, and error into last_result_preview", () => {
+  let state = applyWsMessage(
+    createInitialState(),
+    makeSnapshotMsg({
+      seq: 10,
+      data: {
+        active_job: {
+          ...makeJobSummary({
+            job_id: "job_race",
+            status: "running",
+            seg_done: 1,
+            seg_total: 3,
+            control_version: 3,
+            duration_s: 4.0,
+            finished_at: null,
+          }),
+          budget_source: "engine",
+          tok_per_sec_est: 10.0,
+          output_text: "第一段已落盘正文。",
+          current_segment_text: "第二段未落盘内容",
+        },
+      },
+    })
+  ).state;
+
+  // 1) HTTP cancel response arrives first -> clears active_job and creates provisional last_result_preview
+  state = applyControlResponse(state, {
+    ok: true,
+    job_id: "job_race",
+    status: "cancelled",
+    control_version: 4,
+  });
+  assert.equal(state.active_job, null);
+  assert.equal(state.last_result_preview.job_id, "job_race");
+  assert.equal(state.last_result_preview.status, "cancelled");
+  assert.equal(state.last_result_preview.finished_at, null);
+  assert.equal(state.last_result_preview.output_text, "第一段已落盘正文。");
+
+  // 2) WS job_updated arrives shortly after with same control_version and authoritative terminal metadata
+  state = applyWsMessage(state, {
+    seq: 11,
+    event: "job_updated",
+    job: makeJobSummary({
+      job_id: "job_race",
+      status: "cancelled",
+      seg_done: 1,
+      seg_total: 3,
+      control_version: 4,
+      duration_s: 6.7,
+      finished_at: 1795710123,
+      error: "用户主动取消",
+    }),
+    queue_len: 0,
+  }).state;
+
+  assert.equal(state.active_job, null);
+  assert.equal(state.last_result_preview.job_id, "job_race");
+  assert.equal(state.last_result_preview.finished_at, 1795710123);
+  assert.equal(state.last_result_preview.duration_s, 6.7);
+  assert.equal(state.last_result_preview.error, "用户主动取消");
+  assert.equal(state.last_result_preview.output_text, "第一段已落盘正文。");
+});

@@ -3,6 +3,18 @@ from __future__ import annotations
 import os
 from dataclasses import dataclass, field
 
+_DISABLED_SERIAL_PORT_VALUES = frozenset({"", "disabled", "none", "off"})
+
+
+def _normalize_display_serial_port(value: str | None) -> str | None:
+    """Normalize serial port env/config values; map empty/disabled/none/off to None."""
+    if value is None:
+        return None
+    stripped = value.strip()
+    if stripped.lower() in _DISABLED_SERIAL_PORT_VALUES:
+        return None
+    return stripped
+
 
 @dataclass(slots=True)
 class AppConfig:
@@ -48,7 +60,7 @@ class AppConfig:
     checkpoint_interval_s: float = 600.0
 
     # Inference engine & display transport defaults
-    llama_base_url: str = "http://127.0.0.1:8080"
+    llama_base_url: str = "http://127.0.0.1:8181"
     llama_model_name: str = "qwen3-merged-aigc_zhv3-Q4_K_M.gguf"
     engine_health_poll_interval_s: float = 2.0
     display_transport: str = "usb_serial"
@@ -68,6 +80,9 @@ class AppConfig:
             0, min(self.max_retained_bodies, self.max_finished_jobs)
         )
         self.max_input_chars = max(1, self.max_input_chars)
+        self.display_serial_port = _normalize_display_serial_port(
+            self.display_serial_port
+        )
 
     @property
     def idle_token_timeout_s(self) -> float:
@@ -155,8 +170,8 @@ class AppConfig:
             display_transport=os.getenv(
                 "AIGC_DISPLAY_TRANSPORT", defaults.display_transport
             ),
-            display_serial_port=os.getenv(
-                "AIGC_DISPLAY_SERIAL_PORT", defaults.display_serial_port
+            display_serial_port=_normalize_display_serial_port(
+                os.getenv("AIGC_DISPLAY_SERIAL_PORT", defaults.display_serial_port)
             ),
             display_baudrate=int(
                 os.getenv("AIGC_DISPLAY_BAUDRATE", str(defaults.display_baudrate))

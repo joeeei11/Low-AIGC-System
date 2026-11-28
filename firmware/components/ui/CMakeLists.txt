@@ -5,7 +5,7 @@ if(ESP_PLATFORM)
             "src/ui_font_zh_16.c"
             "src/display_ui.c"
         INCLUDE_DIRS "include"
-        REQUIRES display_protocol lvgl
+        REQUIRES display_protocol
     )
 else()
     add_library(display_ui_host STATIC

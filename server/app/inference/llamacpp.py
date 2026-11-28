@@ -66,7 +66,7 @@ def _extract_nonneg_int(mapping: Any, key: str) -> int | None:
 def _parse_health_status_text(response: httpx.Response) -> str:
     try:
         data = response.json()
-    except Exception:
+    except ValueError:
         return response.text.strip().lower()
     if isinstance(data, dict):
         status = data.get("status")
@@ -101,7 +101,7 @@ class LlamaServerAdapter(InferenceEngine):
     def __init__(
         self,
         *,
-        base_url: str = "http://127.0.0.1:8080",
+        base_url: str = "http://127.0.0.1:8181",
         configured_n_ctx: int = 2048,
         model_name: str = DEFAULT_MODEL_NAME,
         thinking_tags: Sequence[str] = ("think", "thinking"),
@@ -114,24 +114,31 @@ class LlamaServerAdapter(InferenceEngine):
         self.configured_n_ctx = configured_n_ctx
         self.model_name = model_name
         self._thinking_tags = tuple(thinking_tags)
+        self._request_timeout_s = request_timeout_s
         self._health_timeout_s = health_timeout_s
+        self._transport = transport
 
         if client is not None:
-            self._client = client
+            self._client: httpx.AsyncClient | None = client
             self._owns_client = False
         else:
+            self._client = None
+            self._owns_client = True
+
+    def _get_client(self) -> httpx.AsyncClient:
+        if self._client is None:
             timeout = httpx.Timeout(
                 connect=10.0,
-                read=request_timeout_s,
+                read=self._request_timeout_s,
                 write=30.0,
                 pool=10.0,
             )
             self._client = httpx.AsyncClient(
                 base_url=self.base_url,
                 timeout=timeout,
-                transport=transport,
+                transport=self._transport,
             )
-            self._owns_client = True
+        return self._client
 
     def _build_chat_payload(self, request: RewriteRequest) -> dict[str, Any]:
         preset = MODE_PRESETS[request.mode]
@@ -167,7 +174,7 @@ class LlamaServerAdapter(InferenceEngine):
         timings_tokens: int | None = None
         usage_tokens: int | None = None
 
-        async with self._client.stream(
+        async with self._get_client().stream(
             "POST",
             "/v1/chat/completions",
             json=payload,
@@ -257,7 +264,13 @@ class LlamaServerAdapter(InferenceEngine):
             else:
                 try:
                     generated_tokens = await self.count_tokens(final_text)
-                except Exception as exc:
+                except (
+                    httpx.HTTPError,
+                    OSError,
+                    RuntimeError,
+                    TypeError,
+                    ValueError,
+                ) as exc:
                     logger.warning(
                         "Fallback /tokenize failed after stream end; using estimate err=%s",
                         type(exc).__name__,
@@ -286,7 +299,7 @@ class LlamaServerAdapter(InferenceEngine):
         if parse_special:
             payload["parse_special"] = True
 
-        response = await self._client.post(
+        response = await self._get_client().post(
             "/tokenize",
             json=payload,
             timeout=self._health_timeout_s,
@@ -295,7 +308,7 @@ class LlamaServerAdapter(InferenceEngine):
         data = response.json()
         tokens = data.get("tokens") if isinstance(data, dict) else None
         if not isinstance(tokens, list):
-            raise RuntimeError("llama-server /tokenize returned unexpected payload")
+            raise TypeError("llama-server /tokenize returned unexpected payload")
         return len(tokens)
 
     async def count_tokens(self, text: str) -> int:
@@ -310,7 +323,7 @@ class LlamaServerAdapter(InferenceEngine):
     ) -> int:
         """Expand exact chat template via POST /apply-template, then count via POST /tokenize."""
         messages = build_chat_messages(mode, text, context_anchor)
-        response = await self._client.post(
+        response = await self._get_client().post(
             "/apply-template",
             json={
                 "messages": messages,
@@ -322,13 +335,15 @@ class LlamaServerAdapter(InferenceEngine):
         data = response.json()
         prompt = data.get("prompt") if isinstance(data, dict) else None
         if not isinstance(prompt, str):
-            raise RuntimeError("llama-server /apply-template returned unexpected payload")
+            raise TypeError("llama-server /apply-template returned unexpected payload")
         return await self._tokenize_text(prompt, add_special=True, parse_special=True)
 
     async def get_context_info(self) -> EngineContextInfo:
         """Query GET /props for real n_ctx; fall back to configured_n_ctx with warning on error."""
         try:
-            response = await self._client.get("/props", timeout=self._health_timeout_s)
+            response = await self._get_client().get(
+                "/props", timeout=self._health_timeout_s
+            )
         except httpx.HTTPError as exc:
             logger.warning(
                 "Failed to fetch llama-server /props; using configured n_ctx=%d err=%s",
@@ -358,14 +373,16 @@ class LlamaServerAdapter(InferenceEngine):
                 n_ctx=self.configured_n_ctx,
                 tokenizer_source=source,
                 warnings=[
-                    f"读取 llama-server /props 失败（HTTP {response.status_code}），"
-                    f"已回退至配置 n_ctx={self.configured_n_ctx}"
+                    (
+                        f"读取 llama-server /props 失败（HTTP {response.status_code}），"
+                        f"已回退至配置 n_ctx={self.configured_n_ctx}"
+                    )
                 ],
             )
 
         try:
             data = response.json()
-        except Exception:
+        except ValueError:
             return EngineContextInfo(
                 n_ctx=self.configured_n_ctx,
                 tokenizer_source=BudgetSource.ESTIMATE,
@@ -393,7 +410,9 @@ class LlamaServerAdapter(InferenceEngine):
     async def check_health(self) -> EngineState:
         """Query GET /health and map to EngineState (ready / loading / error)."""
         try:
-            response = await self._client.get("/health", timeout=self._health_timeout_s)
+            response = await self._get_client().get(
+                "/health", timeout=self._health_timeout_s
+            )
         except (httpx.HTTPError, OSError):
             return EngineState.ERROR
 
@@ -413,5 +432,7 @@ class LlamaServerAdapter(InferenceEngine):
         return EngineState.ERROR
 
     async def close(self) -> None:
-        if self._owns_client:
-            await self._client.aclose()
+        if self._owns_client and self._client is not None:
+            client = self._client
+            self._client = None
+            await client.aclose()

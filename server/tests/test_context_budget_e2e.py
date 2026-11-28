@@ -232,7 +232,6 @@ def test_pre_execution_resegment_for_estimate_job_updates_seg_total_and_emits_jo
         # Submit Job 1 to occupy the single FIFO worker while engine is in estimate mode
         r1 = client.post("/api/jobs", json={"text": "占位任务第一篇。"})
         assert r1.status_code == 201
-        j1 = r1.json()["job_id"]
         client.portal.call(job1_started.wait)  # type: ignore[attr-defined]
 
         # Submit Job 2 while engine is STILL in estimate mode:

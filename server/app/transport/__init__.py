@@ -21,6 +21,9 @@ from app.transport.jsonl_protocol import (
 from app.transport.serial_transport import UsbSerialDisplayTransport
 
 __all__ = [
+    "MAX_FRAME_BYTES",
+    "PROTOCOL_VERSION",
+    "UART_RX_LINE_MAX",
     "AckFrame",
     "CmdFrame",
     "DisplayFrame",
@@ -30,11 +33,8 @@ __all__ = [
     "JobStateFrame",
     "JsonlLineFramer",
     "LoopbackDisplayTransport",
-    "MAX_FRAME_BYTES",
-    "PROTOCOL_VERSION",
     "PingFrame",
     "StatsFrame",
-    "UART_RX_LINE_MAX",
     "UsbSerialDisplayTransport",
     "decode_frame",
     "encode_ack",

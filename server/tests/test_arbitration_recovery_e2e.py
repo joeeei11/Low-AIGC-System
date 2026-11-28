@@ -1049,9 +1049,9 @@ def test_pausing_cancel_aborts_stream_and_late_exception_never_overwrites_cancel
             started.set()
             try:
                 await never_release.wait()
-            except asyncio.CancelledError:
+            except asyncio.CancelledError as exc:
                 # Simulate an engine raising a transport error while unwinding cancel
-                raise RuntimeError("simulated stream transport error on cancel")
+                raise RuntimeError("simulated stream transport error on cancel") from exc
 
     engine = FakeInferenceEngine(
         rewrite_fn=lambda req: ["分片内容"],

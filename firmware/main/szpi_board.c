@@ -12,6 +12,7 @@
 #include "esp_lcd_panel_vendor.h"
 #include "esp_log.h"
 #include "esp_timer.h"
+#include "freertos/FreeRTOS.h"
 #include "sdkconfig.h"
 
 #include <string.h>
@@ -260,7 +261,11 @@ static esp_err_t szpi_lcd_and_lvgl_init(void) {
     /* 2. ST7789 SPI panel IO */
     memset(&io_cfg, 0, sizeof(io_cfg));
     io_cfg.dc_gpio_num = CONFIG_SZPI_LCD_DC_GPIO;
-    io_cfg.cs_gpio_num = CONFIG_SZPI_LCD_CS_VIA_PCA9557 ? -1 : CONFIG_SZPI_LCD_CS_GPIO;
+#ifdef CONFIG_SZPI_LCD_CS_VIA_PCA9557
+    io_cfg.cs_gpio_num = -1;
+#else
+    io_cfg.cs_gpio_num = CONFIG_SZPI_LCD_CS_GPIO;
+#endif
     io_cfg.pclk_hz = 40 * 1000 * 1000;
     io_cfg.lcd_cmd_bits = 8;
     io_cfg.lcd_param_bits = 8;

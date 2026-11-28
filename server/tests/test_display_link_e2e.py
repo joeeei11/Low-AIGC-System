@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import asyncio
-import json
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -131,6 +130,59 @@ def test_config_defaults_match_protocol_timings() -> None:
     assert cfg.display_job_state_throttle_s == 0.25
     assert cfg.engine_health_poll_interval_s == 2.0
     assert cfg.display_serial_port is None
+
+
+@pytest.mark.parametrize(
+    "raw_value",
+    ["", "   ", "disabled", "DISABLED", " none ", "Off", "OFF"],
+)
+def test_display_serial_port_disabled_values_normalize_to_none_and_skip_transport(
+    raw_value: str,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    # Direct AppConfig construction
+    direct_cfg = AppConfig(
+        db_path=str(tmp_path / "direct.db"),
+        display_serial_port=raw_value,
+    )
+    assert direct_cfg.display_serial_port is None
+
+    # Environment variable parsing via AppConfig.from_env()
+    monkeypatch.setenv("AIGC_DISPLAY_SERIAL_PORT", raw_value)
+    monkeypatch.setenv("AIGC_DB_PATH", str(tmp_path / "env.db"))
+    env_cfg = AppConfig.from_env()
+    assert env_cfg.display_serial_port is None
+
+    # create_app() must NOT instantiate UsbSerialDisplayTransport / DisplayLinkManager
+    app = create_app(config=env_cfg, engine=FakeInferenceEngine())
+    assert app.state.display_link is None
+
+
+@pytest.mark.parametrize(
+    ("raw_value", "expected"),
+    [
+        ("auto", "auto"),
+        ("  auto  ", "auto"),
+        ("/dev/ttyESP32", "/dev/ttyESP32"),
+        (" /dev/serial/by-id/usb-test ", "/dev/serial/by-id/usb-test"),
+    ],
+)
+def test_display_serial_port_preserves_auto_and_explicit_paths(
+    raw_value: str,
+    expected: str,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    direct_cfg = AppConfig(
+        db_path=str(tmp_path / "direct.db"),
+        display_serial_port=raw_value,
+    )
+    assert direct_cfg.display_serial_port == expected
+
+    monkeypatch.setenv("AIGC_DISPLAY_SERIAL_PORT", raw_value)
+    env_cfg = AppConfig.from_env()
+    assert env_cfg.display_serial_port == expected
 
 
 def test_jsonl_protocol_examples_frames_and_noisy_boot() -> None:
@@ -955,71 +1007,70 @@ def test_e2e_display_offline_timeout_and_reconnect_snapshot(tmp_path: Path) -> N
     loopback = LoopbackDisplayTransport(name="usb_serial")
     app = create_app(config=cfg, engine=engine, display_transport=loopback)
 
-    with TestClient(app) as client:
-        with client.websocket_connect("/ws") as ws:
-            assert ws.receive_json()["event"] == "snapshot"
+    with TestClient(app) as client, client.websocket_connect("/ws") as ws:
+        assert ws.receive_json()["event"] == "snapshot"
 
-            # 1) Initial pairing
-            loopback.inject_frame({"v": 1, "type": "ping", "fw": "0.1.0"})
-            f1 = loopback.recv_frame(timeout=2.0)
-            f2 = loopback.recv_frame(timeout=2.0)
-            f3 = loopback.recv_frame(timeout=2.0)
-            assert [f1["type"], f2["type"], f3["type"]] == [
-                "heartbeat",
-                "job_state",
-                "stats",
-            ]
-            _recv_ws_until(
-                ws,
-                lambda m: m["event"] == "device_status"
-                and m["display_connected"] is True,
-            )
+        # 1) Initial pairing
+        loopback.inject_frame({"v": 1, "type": "ping", "fw": "0.1.0"})
+        f1 = loopback.recv_frame(timeout=2.0)
+        f2 = loopback.recv_frame(timeout=2.0)
+        f3 = loopback.recv_frame(timeout=2.0)
+        assert [f1["type"], f2["type"], f3["type"]] == [
+            "heartbeat",
+            "job_state",
+            "stats",
+        ]
+        _recv_ws_until(
+            ws,
+            lambda m: m["event"] == "device_status"
+            and m["display_connected"] is True,
+        )
 
-            # 2) Stop sending pings -> wait for offline timeout -> device_status broadcast + /api/health offline
-            _recv_ws_until(
-                ws,
-                lambda m: m["event"] == "device_status"
-                and m["display_connected"] is False,
-            )
-            h_off = _wait_for_health(client, lambda h: h["display_connected"] is False)
-            assert h_off["display_connected"] is False
-            assert client.get("/api/snapshot").json()["display_connected"] is False
+        # 2) Stop sending pings -> wait for offline timeout -> device_status broadcast + /api/health offline
+        _recv_ws_until(
+            ws,
+            lambda m: m["event"] == "device_status"
+            and m["display_connected"] is False,
+        )
+        h_off = _wait_for_health(client, lambda h: h["display_connected"] is False)
+        assert h_off["display_connected"] is False
+        assert client.get("/api/snapshot").json()["display_connected"] is False
 
-            # 3) While display is offline, mutate mode & complete a job
-            assert (
-                client.put("/api/mode", json={"mode": "conservative"}).status_code
-                == 200
-            )
-            job_id = client.post(
-                "/api/jobs", json={"text": "断连期间提交并完成的文稿。"}
-            ).json()["job_id"]
-            _wait_for_job_status(client, job_id, {"completed"})
+        # 3) While display is offline, mutate mode & complete a job
+        assert (
+            client.put("/api/mode", json={"mode": "conservative"}).status_code
+            == 200
+        )
+        job_id = client.post(
+            "/api/jobs", json={"text": "断连期间提交并完成的文稿。"}
+        ).json()["job_id"]
+        _wait_for_job_status(client, job_id, {"completed"})
 
-            # Clear any earlier frames buffered before going offline
-            loopback.drain_frames()
+        # Clear any earlier frames buffered before going offline
+        loopback.drain_frames()
 
-            # 4) Reconnect with a fresh ping -> MUST immediately push full snapshot: heartbeat -> job_state -> stats
-            loopback.inject_frame({"v": 1, "type": "ping", "fw": "0.1.0"})
-            r1 = loopback.recv_frame(timeout=2.0)
-            r2 = loopback.recv_frame(timeout=2.0)
-            r3 = loopback.recv_frame(timeout=2.0)
-            assert [r1["type"], r2["type"], r3["type"]] == [
-                "heartbeat",
-                "job_state",
-                "stats",
-            ]
-            assert r1["default_mode"] == "conservative"
-            assert r2["state"] == "idle"
-            assert r2["default_mode"] == "conservative"
-            assert r3["total_jobs"] == 1
-            assert r3["total_chars"] == len("离线期间完成改写")
+        # 4) Reconnect with a fresh ping -> MUST immediately push full snapshot: heartbeat -> job_state -> stats
+        loopback.inject_frame({"v": 1, "type": "ping", "fw": "0.1.0"})
+        r1 = loopback.recv_frame(timeout=2.0)
+        r2 = loopback.recv_frame(timeout=2.0)
+        r3 = loopback.recv_frame(timeout=2.0)
+        assert [r1["type"], r2["type"], r3["type"]] == [
+            "heartbeat",
+            "job_state",
+            "stats",
+        ]
+        assert r1["default_mode"] == "conservative"
+        assert r2["state"] == "idle"
+        assert r2["default_mode"] == "conservative"
+        assert r3["total_jobs"] == 1
+        assert r3["total_chars"] == len("离线期间完成改写")
 
-            _recv_ws_until(
-                ws,
-                lambda m: m["event"] == "device_status"
-                and m["display_connected"] is True,
-            )
-            assert client.get("/api/health").json()["display_connected"] is True
+        _recv_ws_until(
+            ws,
+            lambda m: m["event"] == "device_status"
+            and m["display_connected"] is True,
+        )
+        assert client.get("/api/health").json()["display_connected"] is True
 
 
 def test_e2e_transport_agnostic_wifi_name_and_workbench_mode_push(

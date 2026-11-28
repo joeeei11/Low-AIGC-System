@@ -30,7 +30,7 @@
 
 | 环境变量 | `AppConfig` 默认值 | 说明 |
 | --- | --- | --- |
-| `AIGC_LLAMA_BASE_URL` | `http://127.0.0.1:8080` | 本地 `llama-server` 地址（使用 `start_server.sh` 时默认自动设为 `http://127.0.0.1:8181` 以匹配 `start_llama_server.sh`） |
+| `AIGC_LLAMA_BASE_URL` | `http://127.0.0.1:8181` | 本地 `llama-server` 地址（与 `start_llama_server.sh` / `start_server.sh` 默认端口一致） |
 | `AIGC_LLAMA_MODEL_NAME` | `qwen3-merged-aigc_zhv3-Q4_K_M.gguf` | 传给推理引擎的模型标识 |
 | `AIGC_DB_PATH` | `data/rewriter.db` | SQLite 数据库路径 |
 | `AIGC_NODE_IP` | `127.0.0.1` | 展示在显示终端设置页的推理节点局域网 IP（`start_server.sh` 未设置时自动探测） |

@@ -6,7 +6,7 @@ if(ESP_PLATFORM)
             "src/display_transport_loopback.c"
             "src/display_bridge.c"
         INCLUDE_DIRS "include"
-        REQUIRES display_protocol driver
+        REQUIRES display_protocol driver freertos
     )
 else()
     add_library(display_transport STATIC

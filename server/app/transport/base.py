@@ -179,7 +179,7 @@ class LoopbackDisplayTransport(DisplayTransport):
         line = self.recv_raw_line(timeout=timeout)
         parsed = json.loads(line.decode("utf-8"))
         if not isinstance(parsed, dict):
-            raise ValueError(f"Expected JSON object frame, got {type(parsed).__name__}")
+            raise TypeError(f"Expected JSON object frame, got {type(parsed).__name__}")
         return parsed
 
     def drain_frames(self) -> list[dict[str, Any]]:
