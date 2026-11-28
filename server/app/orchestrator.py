@@ -1,13 +1,19 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import time
 from collections import deque
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Any
 
+from app.arbitrator import (
+    TransitionTrigger,
+    arbitrate_segment_completion,
+    arbitrate_transition,
+)
 from app.config import AppConfig
 from app.db import JobRecord, SQLiteRepository, compute_progress_pct
 from app.inference.base import (
@@ -18,20 +24,24 @@ from app.inference.base import (
     StreamEndEvent,
 )
 from app.models import (
+    TERMINAL_STATUSES,
     ActiveJobSnapshot,
     BudgetSource,
     CreateJobResponse,
     EngineState,
     HealthResponse,
+    JobControlResponse,
     JobDetail,
     JobsListResponse,
     JobStatus,
+    ModeChangeSource,
     RewriteMode,
+    SetModeResponse,
     SnapshotData,
     SnapshotResponse,
     StatsResponse,
 )
-from app.segmenter import segment_text, trim_segment_output
+from app.segmenter import compute_input_hash, segment_text, trim_segment_output
 from app.ws import EventHub
 
 logger = logging.getLogger(__name__)
@@ -42,6 +52,10 @@ class EmptyTextError(ValueError):
 
 
 class TextTooLongError(ValueError):
+    pass
+
+
+class JobNotFoundError(KeyError):
     pass
 
 
@@ -103,7 +117,9 @@ class SpeedTracker:
         est = (total_chars * self._tok_per_char_ratio) / window_duration
         return round(est, 2)
 
-    def record_segment_completed(self, *, output_chars: int, generated_tokens: int) -> None:
+    def record_segment_completed(
+        self, *, output_chars: int, generated_tokens: int
+    ) -> None:
         if output_chars > 0 and generated_tokens > 0:
             self._tok_per_char_ratio = generated_tokens / output_chars
         self._samples.clear()
@@ -122,6 +138,24 @@ class _ActiveRuntime:
     tok_per_sec_est: float = 0.0
 
 
+@dataclass(slots=True)
+class _StreamSegmentResult:
+    raw_text: str
+    finish_reason: str
+    generated_tokens: int
+    elapsed_s: float
+
+
+@dataclass(frozen=True, slots=True)
+class ArbitrationResult:
+    ok: bool
+    job: JobRecord
+    changed: bool
+    previous_status: JobStatus
+    abort_stream: bool
+    queue_len: int
+
+
 class Orchestrator:
     """Single-worker rewrite orchestrator owning the async state lock, DB, engine & EventHub."""
 
@@ -132,18 +166,23 @@ class Orchestrator:
         repo: SQLiteRepository,
         engine: InferenceEngine,
         event_hub: EventHub | None = None,
+        after_stream_hook: Callable[[str, int], Awaitable[None]] | None = None,
     ) -> None:
         self.config = config
         self.repo = repo
         self.engine = engine
         self.event_hub = event_hub or EventHub()
         self.state_lock = asyncio.Lock()
+        self.after_stream_hook = after_stream_hook
 
         self._speed_tracker = SpeedTracker(
             window_s=config.speed_window_s,
             cold_start_ratio=config.cold_start_tok_per_char,
         )
         self._active_runtime: _ActiveRuntime | None = None
+        self._active_stream_task: asyncio.Task[_StreamSegmentResult] | None = None
+        self._active_stream_job_id: str | None = None
+
         self._engine_state: EngineState = EngineState.READY
         self._context_info: EngineContextInfo = EngineContextInfo(
             n_ctx=config.n_ctx,
@@ -166,8 +205,24 @@ class Orchestrator:
         self._context_info = await self.engine.get_context_info()
         self._stopping = False
 
-        if self.repo.get_queued_jobs():
-            self._job_available.set()
+        # Startup crash recovery: arbitrate any persisted running/pausing jobs to paused
+        async with self.state_lock:
+            for stale in self.repo.get_recoverable_jobs():
+                res = self._arbitrate_locked(
+                    job_id=stale.job_id,
+                    trigger=TransitionTrigger.STARTUP_RECOVER,
+                    broadcast=False,
+                )
+                logger.info(
+                    "Recovered interrupted job job_id=%s from=%s to=%s control_version=%d",
+                    res.job.job_id,
+                    res.previous_status.value,
+                    res.job.status.value,
+                    res.job.control_version,
+                )
+
+            if self.repo.get_queued_jobs() and self.repo.get_active_job() is None:
+                self._job_available.set()
 
         self._worker_task = asyncio.create_task(
             self._worker_loop(), name="rewriter-fifo-worker"
@@ -182,8 +237,13 @@ class Orchestrator:
 
         async with self.state_lock:
             self.event_hub.close_all_locked()
+            stream_task = self._active_stream_task
 
-        tasks = [t for t in (self._worker_task, self._checkpoint_task) if t is not None]
+        tasks: list[asyncio.Task[Any]] = [
+            t
+            for t in (stream_task, self._worker_task, self._checkpoint_task)
+            if t is not None
+        ]
         for task in tasks:
             task.cancel()
         if tasks:
@@ -191,6 +251,124 @@ class Orchestrator:
 
         await self.engine.close()
         self.repo.close()
+
+    # --- Unique Single-Lock State Arbitration Entry Point ---
+
+    def _arbitrate_locked(
+        self,
+        *,
+        job_id: str,
+        trigger: TransitionTrigger,
+        error: str | None = None,
+        broadcast: bool = True,
+    ) -> ArbitrationResult:
+        """Authoritative single-lock state transition arbiter (spec.md Section 4).
+
+        MUST ONLY be invoked while holding `self.state_lock`.
+        Performs strictly micro critical-section work: read authoritative row -> validate
+        against transition table -> increment & persist control_version + status ->
+        trigger immediate stream abort / worker wakeup -> broadcast `job_updated`.
+        """
+        job = self.repo.get_job(job_id)
+        if job is None:
+            raise JobNotFoundError(job_id)
+
+        decision = arbitrate_transition(job.status, trigger)
+        if not decision.changed:
+            return ArbitrationResult(
+                ok=decision.ok,
+                job=job,
+                changed=False,
+                previous_status=job.status,
+                abort_stream=False,
+                queue_len=len(self.repo.get_queued_jobs()),
+            )
+
+        now_ts = int(time.time())
+        started_at = (
+            now_ts
+            if decision.next_status == JobStatus.RUNNING and job.started_at is None
+            else None
+        )
+        finished_at = (
+            now_ts
+            if decision.next_status in TERMINAL_STATUSES and job.finished_at is None
+            else None
+        )
+
+        updated = self.repo.transition_job_status(
+            job_id=job_id,
+            new_status=decision.next_status,
+            started_at=started_at,
+            finished_at=finished_at,
+            error=error,
+        )
+
+        if decision.next_status == JobStatus.RUNNING:
+            if (
+                self._active_runtime is None
+                or self._active_runtime.job_id != job_id
+            ):
+                self._speed_tracker.reset_window()
+                self._active_runtime = _ActiveRuntime(job_id=job_id)
+        elif decision.next_status == JobStatus.PAUSED:
+            if (
+                self._active_runtime is not None
+                and self._active_runtime.job_id == job_id
+            ):
+                self._active_runtime.current_segment_text = ""
+                self._active_runtime.tok_per_sec_est = 0.0
+        elif decision.next_status in TERMINAL_STATUSES:
+            if (
+                self._active_runtime is not None
+                and self._active_runtime.job_id == job_id
+            ):
+                self._active_runtime = None
+
+        if decision.abort_stream:
+            if (
+                self._active_stream_task is not None
+                and self._active_stream_job_id == job_id
+                and not self._active_stream_task.done()
+            ):
+                self._active_stream_task.cancel()
+
+        if decision.should_wake_worker:
+            self._job_available.set()
+
+        queue_len = len(self.repo.get_queued_jobs())
+        if broadcast:
+            queue_pos = (
+                self.repo.get_queue_position(job_id)
+                if updated.status == JobStatus.QUEUED
+                else None
+            )
+            self.event_hub.broadcast_locked(
+                "job_updated",
+                {
+                    "job": updated.to_summary(queue_position=queue_pos).model_dump(
+                        mode="json"
+                    ),
+                    "queue_len": queue_len,
+                },
+            )
+
+        logger.info(
+            "Arbitrated job_id=%s trigger=%s %s->%s control_version=%d",
+            job_id,
+            trigger.value,
+            job.status.value,
+            updated.status.value,
+            updated.control_version,
+        )
+        return ArbitrationResult(
+            ok=True,
+            job=updated,
+            changed=True,
+            previous_status=job.status,
+            abort_stream=decision.abort_stream,
+            queue_len=queue_len,
+        )
 
     # --- Public query APIs ---
 
@@ -262,7 +440,7 @@ class Orchestrator:
         async with self.state_lock:
             return self.repo.get_stats()
 
-    # --- Public mutation APIs ---
+    # --- Public mutation & control APIs ---
 
     async def submit_job(
         self, text: str, mode: RewriteMode | None = None
@@ -316,6 +494,77 @@ class Orchestrator:
                 **summary.model_dump(),
                 budget_source=job.budget_source,
             )
+
+    async def control_job(
+        self, job_id: str, trigger: TransitionTrigger
+    ) -> JobControlResponse:
+        """Arbitrate a control command (`pause` / `resume` / `cancel`) for a specific job."""
+        async with self.state_lock:
+            res = self._arbitrate_locked(job_id=job_id, trigger=trigger)
+            needs_checkpoint = res.changed and res.job.status in TERMINAL_STATUSES
+
+        if needs_checkpoint:
+            await self._run_passive_checkpoint()
+
+        return JobControlResponse(
+            ok=res.ok,
+            job_id=res.job.job_id,
+            status=res.job.status,
+            control_version=res.job.control_version,
+        )
+
+    async def pause_job(self, job_id: str) -> JobControlResponse:
+        return await self.control_job(job_id, TransitionTrigger.PAUSE)
+
+    async def resume_job(self, job_id: str) -> JobControlResponse:
+        return await self.control_job(job_id, TransitionTrigger.RESUME)
+
+    async def cancel_job(self, job_id: str) -> JobControlResponse:
+        return await self.control_job(job_id, TransitionTrigger.CANCEL)
+
+    async def control_active_job(
+        self, trigger: TransitionTrigger
+    ) -> JobControlResponse | None:
+        """Arbitrate a control command against the currently active job (for Display Terminal)."""
+        async with self.state_lock:
+            active = self.repo.get_active_job()
+            if active is None:
+                return None
+            res = self._arbitrate_locked(job_id=active.job_id, trigger=trigger)
+            needs_checkpoint = res.changed and res.job.status in TERMINAL_STATUSES
+
+        if needs_checkpoint:
+            await self._run_passive_checkpoint()
+
+        return JobControlResponse(
+            ok=res.ok,
+            job_id=res.job.job_id,
+            status=res.job.status,
+            control_version=res.job.control_version,
+        )
+
+    async def set_default_mode(
+        self,
+        mode: RewriteMode,
+        *,
+        source: ModeChangeSource = ModeChangeSource.WORKBENCH,
+    ) -> SetModeResponse:
+        """Persist `default_mode` and broadcast `mode_changed` without mutating existing jobs."""
+        async with self.state_lock:
+            self.repo.set_default_mode(mode)
+            self.event_hub.broadcast_locked(
+                "mode_changed",
+                {
+                    "default_mode": mode.value,
+                    "source": source.value,
+                },
+            )
+            logger.info(
+                "Default mode updated default_mode=%s source=%s",
+                mode.value,
+                source.value,
+            )
+        return SetModeResponse(ok=True, default_mode=mode)
 
     async def update_device_status(
         self,
@@ -420,111 +669,293 @@ class Orchestrator:
                         self._job_available.clear()
                         continue
                     head = queued[0]
-                    job_to_run = self.repo.transition_job_status(
+                    res = self._arbitrate_locked(
                         job_id=head.job_id,
-                        new_status=JobStatus.RUNNING,
-                        started_at=int(time.time()),
+                        trigger=TransitionTrigger.SCHEDULE,
                     )
-                    self._speed_tracker.reset_window()
-                    self._active_runtime = _ActiveRuntime(job_id=job_to_run.job_id)
-                    remaining_queue_len = max(0, len(queued) - 1)
-                    self.event_hub.broadcast_locked(
-                        "job_updated",
-                        {
-                            "job": job_to_run.to_summary().model_dump(mode="json"),
-                            "queue_len": remaining_queue_len,
-                        },
-                    )
+                    if res.ok and res.job.status == JobStatus.RUNNING:
+                        job_to_run = res.job
 
             if job_to_run is not None:
                 await self._execute_job(job_to_run.job_id)
 
+    async def _stream_segment(
+        self,
+        *,
+        request: RewriteRequest,
+        job_id: str,
+        seg_index: int,
+    ) -> _StreamSegmentResult:
+        """Run streaming inference strictly OUTSIDE `state_lock` with immediate cancel cleanup."""
+        seg_start_mono = time.monotonic()
+        self._speed_tracker.start_segment(seg_start_mono)
+        raw_chunks: list[str] = []
+        finish_reason = "stop"
+        generated_tokens = 0
+
+        stream = self.engine.stream_rewrite(request)
+        try:
+            async for event in stream:
+                if isinstance(event, StreamDeltaEvent):
+                    raw_chunks.append(event.delta)
+                    self._speed_tracker.record_delta(
+                        len(event.delta), timestamp=event.timestamp
+                    )
+                    tok_est = self._speed_tracker.estimate(event.timestamp)
+                    async with self.state_lock:
+                        if (
+                            self._active_runtime is None
+                            or self._active_runtime.job_id != job_id
+                        ):
+                            # Job was cancelled concurrently; stop emitting stale deltas
+                            break
+                        self._active_runtime.current_segment_text += event.delta
+                        self._active_runtime.tok_per_sec_est = tok_est
+                        self.event_hub.broadcast_locked(
+                            "token_delta",
+                            {
+                                "job_id": job_id,
+                                "seg_index": seg_index,
+                                "delta": event.delta,
+                                "tok_per_sec_est": tok_est,
+                            },
+                        )
+                elif isinstance(event, StreamEndEvent):
+                    finish_reason = event.finish_reason
+                    generated_tokens = event.generated_tokens
+        finally:
+            aclose = getattr(stream, "aclose", None)
+            if callable(aclose):
+                with contextlib.suppress(Exception):
+                    await aclose()
+
+        return _StreamSegmentResult(
+            raw_text="".join(raw_chunks),
+            finish_reason=finish_reason,
+            generated_tokens=generated_tokens,
+            elapsed_s=time.monotonic() - seg_start_mono,
+        )
+
     async def _execute_job(self, job_id: str) -> None:
+        last_seen_version: int | None = None
         try:
             while not self._stopping:
+                # ------------------------------------------------------------------
+                # Checkpoint 4 (启动下一分片前): re-read authoritative state & version
+                # ------------------------------------------------------------------
+                hash_failed = False
+                settled_completed = False
                 async with self.state_lock:
                     job = self.repo.get_job(job_id)
-                    if job is None or job.status not in (
-                        JobStatus.RUNNING,
-                        JobStatus.PAUSING,
+                    if job is None:
+                        return
+                    if (
+                        last_seen_version is not None
+                        and job.control_version != last_seen_version
+                    ):
+                        logger.debug(
+                            "Worker observed control_version change before segment start "
+                            "job_id=%s old=%d new=%d status=%s",
+                            job_id,
+                            last_seen_version,
+                            job.control_version,
+                            job.status.value,
+                        )
+                    last_seen_version = job.control_version
+
+                    if job.status in TERMINAL_STATUSES or job.status in (
+                        JobStatus.PAUSED,
+                        JobStatus.QUEUED,
                     ):
                         return
+
                     pending = self.repo.get_pending_segments(job_id)
-                    if not pending:
-                        return
-                    seg = pending[0]
-                    job_mode = job.mode
-                    if self._active_runtime is None or self._active_runtime.job_id != job_id:
-                        self._active_runtime = _ActiveRuntime(job_id=job_id)
-                    self._active_runtime.current_segment_text = ""
+
+                    if job.status == JobStatus.PAUSING:
+                        # No segment is in flight; settle directly at segment boundary
+                        boundary_trigger = (
+                            TransitionTrigger.SEGMENT_DONE_LAST
+                            if not pending
+                            else TransitionTrigger.SEGMENT_DONE_MORE
+                        )
+                        res = self._arbitrate_locked(
+                            job_id=job_id, trigger=boundary_trigger
+                        )
+                        settled_completed = res.job.status == JobStatus.COMPLETED
+                        if not settled_completed:
+                            return
+                    elif not pending:
+                        res = self._arbitrate_locked(
+                            job_id=job_id, trigger=TransitionTrigger.SEGMENT_DONE_LAST
+                        )
+                        settled_completed = res.job.status == JobStatus.COMPLETED
+                        if not settled_completed:
+                            return
+                    else:
+                        # Verify input_hash integrity of pending segments before inference
+                        for p_seg in pending:
+                            if (
+                                p_seg.input_text is None
+                                or compute_input_hash(p_seg.input_text)
+                                != p_seg.input_hash
+                            ):
+                                self._arbitrate_locked(
+                                    job_id=job_id,
+                                    trigger=TransitionTrigger.FAIL,
+                                    error=(
+                                        f"文本分片 {p_seg.seg_index} 完整性校验失败"
+                                        "（input_hash 不匹配）"
+                                    ),
+                                )
+                                hash_failed = True
+                                break
+
+                        if not hash_failed:
+                            seg = pending[0]
+                            job_mode = job.mode
+                            expected_version = job.control_version
+                            if (
+                                self._active_runtime is None
+                                or self._active_runtime.job_id != job_id
+                            ):
+                                self._active_runtime = _ActiveRuntime(job_id=job_id)
+                            self._active_runtime.current_segment_text = ""
+
+                            request = RewriteRequest(
+                                text=seg.input_text or "",
+                                mode=job_mode,
+                                job_id=job_id,
+                                seg_index=seg.seg_index,
+                            )
+                            stream_task = asyncio.create_task(
+                                self._stream_segment(
+                                    request=request,
+                                    job_id=job_id,
+                                    seg_index=seg.seg_index,
+                                ),
+                                name=f"stream-{job_id}-{seg.seg_index}",
+                            )
+                            self._active_stream_task = stream_task
+                            self._active_stream_job_id = job_id
+
+                if hash_failed or settled_completed:
+                    await self._run_passive_checkpoint()
+                    return
 
                 # Perform streaming inference strictly OUTSIDE state_lock
-                seg_start_mono = time.monotonic()
-                self._speed_tracker.start_segment(seg_start_mono)
-                raw_chunks: list[str] = []
-                finish_reason = "stop"
-                generated_tokens = 0
+                try:
+                    stream_result = await stream_task
+                except asyncio.CancelledError:
+                    if self._stopping:
+                        raise
+                    async with self.state_lock:
+                        current_job = self.repo.get_job(job_id)
+                    if (
+                        current_job is None
+                        or current_job.status == JobStatus.CANCELLED
+                    ):
+                        return
+                    raise
+                finally:
+                    if self._active_stream_task is stream_task:
+                        self._active_stream_task = None
+                        self._active_stream_job_id = None
 
-                request = RewriteRequest(
-                    text=seg.input_text or "",
-                    mode=job_mode,
-                    job_id=job_id,
-                    seg_index=seg.seg_index,
-                )
+                if self.after_stream_hook is not None:
+                    await self.after_stream_hook(job_id, seg.seg_index)
 
-                async for event in self.engine.stream_rewrite(request):
-                    if isinstance(event, StreamDeltaEvent):
-                        raw_chunks.append(event.delta)
-                        self._speed_tracker.record_delta(
-                            len(event.delta), timestamp=event.timestamp
-                        )
-                        tok_est = self._speed_tracker.estimate(event.timestamp)
-                        async with self.state_lock:
+                # ------------------------------------------------------------------
+                # Checkpoint 1 (分片生成结束): check control_version & re-read state
+                # ------------------------------------------------------------------
+                async with self.state_lock:
+                    job_after_gen = self.repo.get_job(job_id)
+                    if job_after_gen is None:
+                        return
+                    if job_after_gen.control_version != expected_version:
+                        if job_after_gen.status not in (
+                            JobStatus.RUNNING,
+                            JobStatus.PAUSING,
+                        ):
                             if (
                                 self._active_runtime is not None
                                 and self._active_runtime.job_id == job_id
                             ):
-                                self._active_runtime.current_segment_text += event.delta
-                                self._active_runtime.tok_per_sec_est = tok_est
-                            self.event_hub.broadcast_locked(
-                                "token_delta",
-                                {
-                                    "job_id": job_id,
-                                    "seg_index": seg.seg_index,
-                                    "delta": event.delta,
-                                    "tok_per_sec_est": tok_est,
-                                },
-                            )
-                    elif isinstance(event, StreamEndEvent):
-                        finish_reason = event.finish_reason
-                        generated_tokens = event.generated_tokens
+                                self._active_runtime = None
+                            return
+                        expected_version = job_after_gen.control_version
+                    elif job_after_gen.status not in (
+                        JobStatus.RUNNING,
+                        JobStatus.PAUSING,
+                    ):
+                        return
 
-                elapsed_s = time.monotonic() - seg_start_mono
-                seg_inference_ms = max(1, round(elapsed_s * 1000))
-                trimmed_output = trim_segment_output("".join(raw_chunks))
+                seg_inference_ms = max(1, round(stream_result.elapsed_s * 1000))
+                trimmed_output = trim_segment_output(stream_result.raw_text)
                 self._speed_tracker.record_segment_completed(
                     output_chars=len(trimmed_output),
-                    generated_tokens=generated_tokens,
+                    generated_tokens=stream_result.generated_tokens,
                 )
 
+                # ------------------------------------------------------------------
+                # Checkpoint 2 (分片落盘前) & Checkpoint 3 (状态迁移前)
+                # ------------------------------------------------------------------
                 job_finished = False
+                job_paused = False
                 async with self.state_lock:
+                    job_before_commit = self.repo.get_job(job_id)
+                    if job_before_commit is None:
+                        return
+                    if job_before_commit.control_version != expected_version:
+                        if job_before_commit.status not in (
+                            JobStatus.RUNNING,
+                            JobStatus.PAUSING,
+                        ):
+                            if (
+                                self._active_runtime is not None
+                                and self._active_runtime.job_id == job_id
+                            ):
+                                self._active_runtime = None
+                            return
+                        expected_version = job_before_commit.control_version
+                    elif job_before_commit.status not in (
+                        JobStatus.RUNNING,
+                        JobStatus.PAUSING,
+                    ):
+                        return
+
+                    # Checkpoint 3: validate transition via pure arbitrator before commit
+                    pre_decision = arbitrate_segment_completion(
+                        job_before_commit.status,
+                        job_before_commit.seg_done + 1,
+                        job_before_commit.seg_total,
+                    )
+                    if not pre_decision.ok:
+                        return
+
                     commit_res = self.repo.commit_segment(
                         job_id=job_id,
                         seg_index=seg.seg_index,
                         output_text=trimmed_output,
-                        generated_tokens=generated_tokens,
+                        generated_tokens=stream_result.generated_tokens,
                         inference_ms=seg_inference_ms,
-                        finish_reason=finish_reason,
+                        finish_reason=stream_result.finish_reason,
                         retry_count=0,
                         warnings=[],
                         completed_at=int(time.time()),
+                        arbitrate_fn=lambda st, done, total: arbitrate_segment_completion(
+                            st, done, total
+                        ).next_status,
                     )
+                    if commit_res.discarded:
+                        return
+
                     if (
                         self._active_runtime is not None
                         and self._active_runtime.job_id == job_id
                     ):
                         self._active_runtime.current_segment_text = ""
+
+                    last_seen_version = commit_res.job.control_version
 
                     if not commit_res.already_done:
                         updated = commit_res.job
@@ -538,7 +969,7 @@ class Orchestrator:
                                 "progress_pct": compute_progress_pct(
                                     updated.seg_done, updated.seg_total
                                 ),
-                                "generated_tokens": generated_tokens,
+                                "generated_tokens": stream_result.generated_tokens,
                                 "retry_count": 0,
                                 "warnings": [],
                                 "output_text": commit_res.output_text,
@@ -550,6 +981,15 @@ class Orchestrator:
                             if updated.status == JobStatus.COMPLETED:
                                 self._active_runtime = None
                                 job_finished = True
+                            elif updated.status == JobStatus.PAUSED:
+                                if (
+                                    self._active_runtime is not None
+                                    and self._active_runtime.job_id == job_id
+                                ):
+                                    self._active_runtime.current_segment_text = ""
+                                    self._active_runtime.tok_per_sec_est = 0.0
+                                job_paused = True
+
                             self.event_hub.broadcast_locked(
                                 "job_updated",
                                 {
@@ -567,14 +1007,15 @@ class Orchestrator:
                                     },
                                 )
                         logger.info(
-                            "Segment done job_id=%s seg_index=%d seg_done=%d/%d tokens=%d ms=%d status=%s",
+                            "Segment done job_id=%s seg_index=%d seg_done=%d/%d tokens=%d ms=%d status=%s control_version=%d",
                             job_id,
                             seg.seg_index,
                             updated.seg_done,
                             updated.seg_total,
-                            generated_tokens,
+                            stream_result.generated_tokens,
                             seg_inference_ms,
                             updated.status.value,
+                            updated.control_version,
                         )
 
                 if job_finished:
@@ -582,28 +1023,26 @@ class Orchestrator:
                     self._job_available.set()
                     return
 
+                if job_paused:
+                    return
+
         except asyncio.CancelledError:
             raise
         except Exception as exc:
             logger.exception("Job failed job_id=%s err=%s", job_id, type(exc).__name__)
+            needs_checkpoint = False
             async with self.state_lock:
-                failed_job = self.repo.transition_job_status(
-                    job_id=job_id,
-                    new_status=JobStatus.FAILED,
-                    finished_at=int(time.time()),
-                    error=f"{type(exc).__name__}: {exc}",
-                )
-                self._active_runtime = None
-                queue_len = len(self.repo.get_queued_jobs())
-                self.event_hub.broadcast_locked(
-                    "job_updated",
-                    {
-                        "job": failed_job.to_summary().model_dump(mode="json"),
-                        "queue_len": queue_len,
-                    },
-                )
-            await self._run_passive_checkpoint()
-            self._job_available.set()
+                try:
+                    res = self._arbitrate_locked(
+                        job_id=job_id,
+                        trigger=TransitionTrigger.FAIL,
+                        error=f"{type(exc).__name__}: {exc}",
+                    )
+                    needs_checkpoint = res.changed
+                except JobNotFoundError:
+                    pass
+            if needs_checkpoint:
+                await self._run_passive_checkpoint()
 
     # --- Periodic & end-of-job WAL checkpoint ---
 

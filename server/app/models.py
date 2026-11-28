@@ -55,6 +55,11 @@ class WarningType(str, Enum):
     DEDUP_PREFIX = "dedup_prefix"
 
 
+class ModeChangeSource(str, Enum):
+    WORKBENCH = "workbench"
+    DISPLAY_TERMINAL = "display_terminal"
+
+
 @dataclass(frozen=True, slots=True)
 class ModePreset:
     mode: RewriteMode
@@ -239,3 +244,19 @@ class JobsListResponse(BaseModel):
     active_job: JobSummary | None
     queue: list[JobSummary]
     recent_jobs: list[JobSummary]
+
+
+class JobControlResponse(BaseModel):
+    ok: bool
+    job_id: str
+    status: JobStatus
+    control_version: int
+
+
+class SetModeRequest(BaseModel):
+    mode: RewriteMode
+
+
+class SetModeResponse(BaseModel):
+    ok: bool
+    default_mode: RewriteMode

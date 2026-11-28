@@ -14,13 +14,22 @@ from app.models import (
     CreateJobRequest,
     CreateJobResponse,
     HealthResponse,
+    JobControlResponse,
     JobDetail,
     JobsListResponse,
+    ModeChangeSource,
     RewriteMode,
+    SetModeRequest,
+    SetModeResponse,
     SnapshotResponse,
     StatsResponse,
 )
-from app.orchestrator import EmptyTextError, Orchestrator, TextTooLongError
+from app.orchestrator import (
+    EmptyTextError,
+    JobNotFoundError,
+    Orchestrator,
+    TextTooLongError,
+)
 from app.ws import EventHub
 
 
@@ -85,6 +94,33 @@ def create_app(
         if detail is None:
             raise HTTPException(status_code=404, detail="任务不存在")
         return detail
+
+    @application.post("/api/jobs/{job_id}/pause", response_model=JobControlResponse)
+    async def pause_job(job_id: str) -> JobControlResponse:
+        try:
+            return await orchestrator.pause_job(job_id)
+        except JobNotFoundError as exc:
+            raise HTTPException(status_code=404, detail="任务不存在") from exc
+
+    @application.post("/api/jobs/{job_id}/resume", response_model=JobControlResponse)
+    async def resume_job(job_id: str) -> JobControlResponse:
+        try:
+            return await orchestrator.resume_job(job_id)
+        except JobNotFoundError as exc:
+            raise HTTPException(status_code=404, detail="任务不存在") from exc
+
+    @application.post("/api/jobs/{job_id}/cancel", response_model=JobControlResponse)
+    async def cancel_job(job_id: str) -> JobControlResponse:
+        try:
+            return await orchestrator.cancel_job(job_id)
+        except JobNotFoundError as exc:
+            raise HTTPException(status_code=404, detail="任务不存在") from exc
+
+    @application.put("/api/mode", response_model=SetModeResponse)
+    async def set_mode(req: SetModeRequest) -> SetModeResponse:
+        return await orchestrator.set_default_mode(
+            req.mode, source=ModeChangeSource.WORKBENCH
+        )
 
     @application.get("/api/stats", response_model=StatsResponse)
     async def get_stats() -> StatsResponse:
