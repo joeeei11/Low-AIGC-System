@@ -385,6 +385,68 @@ class SQLiteRepository:
                 conn.execute("ROLLBACK;")
             raise
 
+    # --- Atomic pre-execution re-segmentation ---
+
+    def replace_pending_segments_for_rebudget(
+        self,
+        *,
+        job_id: str,
+        segments: Sequence[tuple[str, str, str]],
+        budget_source: BudgetSource,
+    ) -> JobRecord | None:
+        """Atomically replace all pending segments and update seg_total/budget_source.
+
+        Refuses to mutate if any segment is already marked done (`seg_done > 0`).
+        """
+        if not segments:
+            return None
+        conn = self.conn
+        conn.execute("BEGIN IMMEDIATE;")
+        try:
+            job = self._fetch_job_row(job_id)
+            if job is None or job.seg_done > 0:
+                conn.execute("ROLLBACK;")
+                return None
+
+            done_row = conn.execute(
+                """
+                SELECT COUNT(*) FROM job_segments
+                WHERE job_id = ? AND seg_status = 'done';
+                """,
+                (job_id,),
+            ).fetchone()
+            if done_row is not None and int(done_row[0]) > 0:
+                conn.execute("ROLLBACK;")
+                return None
+
+            conn.execute("DELETE FROM job_segments WHERE job_id = ?;", (job_id,))
+            conn.executemany(
+                """
+                INSERT INTO job_segments (
+                    job_id, seg_index, seg_status, input_text, input_hash, separator_after
+                ) VALUES (?, ?, 'pending', ?, ?, ?);
+                """,
+                [
+                    (job_id, idx, input_text, input_hash, sep_after)
+                    for idx, (input_text, input_hash, sep_after) in enumerate(segments)
+                ],
+            )
+            conn.execute(
+                """
+                UPDATE jobs
+                SET seg_total = ?, budget_source = ?
+                WHERE job_id = ?;
+                """,
+                (len(segments), budget_source.value, job_id),
+            )
+            updated = self._fetch_job_row(job_id)
+            conn.execute("COMMIT;")
+            return updated
+        except Exception:
+            if conn.in_transaction:
+                conn.execute("ROLLBACK;")
+            raise
+
     # --- Status transitions ---
 
     def transition_job_status(
@@ -698,6 +760,20 @@ class SQLiteRepository:
             (job_id,),
         ).fetchall()
         return [self._row_to_segment(r) for r in rows]
+
+    def get_previous_segment_output(self, job_id: str, seg_index: int) -> str | None:
+        if seg_index <= 0:
+            return None
+        row = self.conn.execute(
+            """
+            SELECT output_text FROM job_segments
+            WHERE job_id = ? AND seg_index = ? AND seg_status = 'done';
+            """,
+            (job_id, seg_index - 1),
+        ).fetchone()
+        if row is None:
+            return None
+        return row["output_text"]
 
     def get_assembled_output(self, job_id: str) -> str:
         return self._assemble_done_output(job_id)

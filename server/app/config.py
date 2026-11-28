@@ -22,6 +22,8 @@ class AppConfig:
 
     # Context anchor (spec.md Section 6, disabled by default)
     context_anchor_enabled: bool = False
+    context_anchor_max_chars: int = 50
+    context_anchor_dedup_min_chars: int = 10
 
     # Queue, history, limits & security (spec.md Section 10)
     max_pending_jobs: int = 10
@@ -56,6 +58,12 @@ class AppConfig:
     def from_env(cls) -> AppConfig:
         """Load configuration overrides from environment variables."""
         defaults = cls()
+        anchor_env = os.getenv("AIGC_CONTEXT_ANCHOR_ENABLED")
+        anchor_enabled = (
+            anchor_env.strip().lower() in ("1", "true", "yes", "on")
+            if anchor_env is not None
+            else defaults.context_anchor_enabled
+        )
         return cls(
             db_path=os.getenv("AIGC_DB_PATH", defaults.db_path),
             node_ip=os.getenv("AIGC_NODE_IP", defaults.node_ip),
@@ -66,6 +74,24 @@ class AppConfig:
                     "AIGC_QUALITY_WINDOW_TOKENS", str(defaults.quality_window_tokens)
                 )
             ),
+            safety_margin_tokens=int(
+                os.getenv(
+                    "AIGC_SAFETY_MARGIN_TOKENS", str(defaults.safety_margin_tokens)
+                )
+            ),
+            min_output_tokens=int(
+                os.getenv("AIGC_MIN_OUTPUT_TOKENS", str(defaults.min_output_tokens))
+            ),
+            output_ratio=float(
+                os.getenv("AIGC_OUTPUT_RATIO", str(defaults.output_ratio))
+            ),
+            heuristic_segment_chars=int(
+                os.getenv(
+                    "AIGC_HEURISTIC_SEGMENT_CHARS",
+                    str(defaults.heuristic_segment_chars),
+                )
+            ),
+            context_anchor_enabled=anchor_enabled,
             llama_base_url=os.getenv("AIGC_LLAMA_BASE_URL", defaults.llama_base_url),
             display_transport=os.getenv(
                 "AIGC_DISPLAY_TRANSPORT", defaults.display_transport

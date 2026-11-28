@@ -88,6 +88,18 @@ def _pack_units(units: Sequence[str], max_chars: int) -> list[str]:
     return chunks
 
 
+def split_sentences(text: str) -> list[str]:
+    """Split text into sentences keeping Chinese/English sentence-ending punctuation."""
+    return _split_keeping_delimiters(text, _SENTENCE_SPLIT_RE)
+
+
+def split_text_to_max_chars(text: str, max_chars: int) -> list[str]:
+    """Split a single text block along sentence -> clause -> hard-length boundaries."""
+    if max_chars <= 0:
+        raise ValueError("max_chars must be positive")
+    return _split_long_paragraph(text, max_chars=max_chars)
+
+
 def _split_long_paragraph(paragraph: str, max_chars: int) -> list[str]:
     if len(paragraph) <= max_chars:
         return [paragraph]
