@@ -28,6 +28,7 @@ typedef struct {
     display_protocol_rx_t rx;
     display_state_t state;
     char fw_version[DISPLAY_FW_MAX];
+    char tx_buf[DISPLAY_TX_FRAME_MAX + 1u];
 
     /* Operational diagnostics (never contains user text) */
     uint32_t tx_ping_count;

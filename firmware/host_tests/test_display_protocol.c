@@ -936,6 +936,115 @@ static void test_state_non_pollution_and_reconnect_snapshot(void) {
     ASSERT_TRUE(sizeof(display_state_t) <= 512u);
 }
 
+/* --------------------------------------------------------------------------
+ * Test 11: Clear stale "新任务生效" hint on external mode change & 5s timeout
+ * -------------------------------------------------------------------------- */
+static void test_mode_hint_clears_on_external_change_and_5s_timeout(void) {
+    display_protocol_rx_t rx;
+    display_state_t state;
+    char tx_buf[DISPLAY_TX_FRAME_MAX + 1u];
+    size_t tx_len = 0u;
+    uint32_t cmd_id = 0u;
+
+    const char *hb_standard =
+        "{\"v\":1,\"type\":\"heartbeat\",\"engine_state\":\"ready\","
+        "\"transport\":\"usb_serial\",\"node_ip\":\"192.168.1.50\",\"default_mode\":\"standard\"}\n";
+    const char *hb_deep =
+        "{\"v\":1,\"type\":\"heartbeat\",\"engine_state\":\"ready\","
+        "\"transport\":\"usb_serial\",\"node_ip\":\"192.168.1.50\",\"default_mode\":\"deep\"}\n";
+    const char *hb_conservative =
+        "{\"v\":1,\"type\":\"heartbeat\",\"engine_state\":\"ready\","
+        "\"transport\":\"usb_serial\",\"node_ip\":\"192.168.1.50\",\"default_mode\":\"conservative\"}\n";
+    const char *js_deep =
+        "{\"v\":1,\"type\":\"job_state\",\"state\":\"idle\",\"queue_len\":0,"
+        "\"seg_done\":0,\"seg_total\":0,\"progress_pct\":0,\"tok_per_sec_est\":0,"
+        "\"job_mode\":\"\",\"default_mode\":\"deep\"}\n";
+    const char *js_standard =
+        "{\"v\":1,\"type\":\"job_state\",\"state\":\"idle\",\"queue_len\":0,"
+        "\"seg_done\":0,\"seg_total\":0,\"progress_pct\":0,\"tok_per_sec_est\":0,"
+        "\"job_mode\":\"\",\"default_mode\":\"standard\"}\n";
+
+    display_protocol_rx_init(&rx);
+    display_state_init(&state);
+
+    /* Establish initial default_mode = standard */
+    ASSERT_EQ_UINT(1u, display_protocol_rx_feed(&rx, &state, (const uint8_t *)hb_standard, strlen(hb_standard), 1000u));
+    ASSERT_EQ_INT(DISPLAY_MODE_STANDARD, state.default_mode);
+
+    /* 1) Confirm set_mode -> deep at t=2000ms */
+    ASSERT_EQ_INT(DISPLAY_ENCODE_OK,
+                  display_state_encode_cmd(&state, DISPLAY_ACTION_SET_MODE, DISPLAY_MODE_DEEP,
+                                           tx_buf, sizeof(tx_buf), &tx_len, &cmd_id));
+    ASSERT_EQ_UINT(1u, cmd_id);
+    {
+        const char *ack_deep =
+            "{\"v\":1,\"type\":\"ack\",\"cmd_id\":1,\"ok\":true,"
+            "\"state\":\"idle\",\"job_mode\":\"\",\"default_mode\":\"deep\"}\n";
+        ASSERT_EQ_UINT(1u, display_protocol_rx_feed(&rx, &state, (const uint8_t *)ack_deep, strlen(ack_deep), 2000u));
+    }
+    ASSERT_TRUE(state.next_job_effective_hint);
+    ASSERT_EQ_UINT(2000u, state.mode_hint_set_ms);
+    ASSERT_EQ_INT(DISPLAY_MODE_SWITCH_CONFIRMED, state.mode_switch_status);
+
+    /* Same default_mode in heartbeat/job_state does NOT clear hint prematurely */
+    ASSERT_EQ_UINT(1u, display_protocol_rx_feed(&rx, &state, (const uint8_t *)hb_deep, strlen(hb_deep), 3000u));
+    ASSERT_TRUE(state.next_job_effective_hint);
+    ASSERT_EQ_UINT(1u, display_protocol_rx_feed(&rx, &state, (const uint8_t *)js_deep, strlen(js_deep), 3500u));
+    ASSERT_TRUE(state.next_job_effective_hint);
+
+    /* 2) Heartbeat delivering different default_mode (e.g. Web Workbench switch) clears hint immediately */
+    ASSERT_EQ_UINT(1u, display_protocol_rx_feed(&rx, &state, (const uint8_t *)hb_conservative, strlen(hb_conservative), 4000u));
+    ASSERT_FALSE(state.next_job_effective_hint);
+    ASSERT_EQ_INT(DISPLAY_MODE_SWITCH_IDLE, state.mode_switch_status);
+    ASSERT_EQ_INT(DISPLAY_MODE_CONSERVATIVE, state.default_mode);
+
+    /* 3) Confirm set_mode -> deep again, then job_state delivering different default_mode clears hint */
+    ASSERT_EQ_INT(DISPLAY_ENCODE_OK,
+                  display_state_encode_cmd(&state, DISPLAY_ACTION_SET_MODE, DISPLAY_MODE_DEEP,
+                                           tx_buf, sizeof(tx_buf), &tx_len, &cmd_id));
+    ASSERT_EQ_UINT(2u, cmd_id);
+    {
+        const char *ack_deep2 =
+            "{\"v\":1,\"type\":\"ack\",\"cmd_id\":2,\"ok\":true,"
+            "\"state\":\"idle\",\"job_mode\":\"\",\"default_mode\":\"deep\"}\n";
+        ASSERT_EQ_UINT(1u, display_protocol_rx_feed(&rx, &state, (const uint8_t *)ack_deep2, strlen(ack_deep2), 5000u));
+    }
+    ASSERT_TRUE(state.next_job_effective_hint);
+    ASSERT_EQ_UINT(1u, display_protocol_rx_feed(&rx, &state, (const uint8_t *)js_standard, strlen(js_standard), 5500u));
+    ASSERT_FALSE(state.next_job_effective_hint);
+    ASSERT_EQ_INT(DISPLAY_MODE_SWITCH_IDLE, state.mode_switch_status);
+    ASSERT_EQ_INT(DISPLAY_MODE_STANDARD, state.default_mode);
+
+    /* 4) Auto-clear after 5000ms via display_state_tick() while link stays online */
+    ASSERT_EQ_INT(DISPLAY_ENCODE_OK,
+                  display_state_encode_cmd(&state, DISPLAY_ACTION_SET_MODE, DISPLAY_MODE_DEEP,
+                                           tx_buf, sizeof(tx_buf), &tx_len, &cmd_id));
+    ASSERT_EQ_UINT(3u, cmd_id);
+    {
+        const char *ack_deep3 =
+            "{\"v\":1,\"type\":\"ack\",\"cmd_id\":3,\"ok\":true,"
+            "\"state\":\"idle\",\"job_mode\":\"\",\"default_mode\":\"deep\"}\n";
+        ASSERT_EQ_UINT(1u, display_protocol_rx_feed(&rx, &state, (const uint8_t *)ack_deep3, strlen(ack_deep3), 10000u));
+    }
+    ASSERT_TRUE(state.next_job_effective_hint);
+    ASSERT_EQ_UINT(10000u, state.mode_hint_set_ms);
+
+    /* Keep link fresh with same-mode heartbeat at t=14000; tick at 14999ms keeps hint */
+    ASSERT_EQ_UINT(1u, display_protocol_rx_feed(&rx, &state, (const uint8_t *)hb_deep, strlen(hb_deep), 14000u));
+    ASSERT_FALSE(display_state_tick(&state, 14999u));
+    ASSERT_TRUE(state.next_job_effective_hint);
+    ASSERT_TRUE(state.link_online);
+
+    /* At t=15000ms (10000 + 5000) -> tick auto-clears hint and reports state changed */
+    ASSERT_TRUE(display_state_tick(&state, 15000u));
+    ASSERT_FALSE(state.next_job_effective_hint);
+    ASSERT_EQ_INT(DISPLAY_MODE_SWITCH_IDLE, state.mode_switch_status);
+    ASSERT_TRUE(state.link_online);
+
+    /* Subsequent tick does not report change again */
+    ASSERT_FALSE(display_state_tick(&state, 16000u));
+}
+
 int main(void) {
     printf("=== Display Protocol Host Tests (Testing Seam 2) ===\n");
     RUN_TEST(test_replay_frames_jsonl);
@@ -948,6 +1057,7 @@ int main(void) {
     RUN_TEST(test_encoder_bounds_and_errors);
     RUN_TEST(test_enum_string_helpers);
     RUN_TEST(test_state_non_pollution_and_reconnect_snapshot);
+    RUN_TEST(test_mode_hint_clears_on_external_change_and_5s_timeout);
 
     printf("\nSummary: %d/%d passed\n", g_tests_run - g_tests_failed, g_tests_run);
     return (g_tests_failed == 0) ? 0 : 1;

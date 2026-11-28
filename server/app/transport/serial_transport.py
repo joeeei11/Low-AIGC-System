@@ -178,7 +178,7 @@ class UsbSerialDisplayTransport(DisplayTransport):
             try:
                 ser = self._open_port_non_reset(path)
                 opened.append((path, ser, JsonlLineFramer(), bytearray()))
-            except Exception:
+            except Exception:  # noqa: BLE001
                 logger.debug("Skipping unavailable serial candidate port=%s", path)
 
         if not opened:
@@ -191,7 +191,10 @@ class UsbSerialDisplayTransport(DisplayTransport):
                 for path, ser, framer, raw_buf in opened:
                     try:
                         chunk = ser.read(256)
-                    except Exception:
+                    except Exception:  # noqa: BLE001
+                        logger.debug(
+                            "Ignoring read error on serial candidate port=%s", path
+                        )
                         continue
                     if not chunk:
                         continue

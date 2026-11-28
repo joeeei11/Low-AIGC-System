@@ -293,6 +293,14 @@ static void test_bridge_commands_ack_and_offline_timeout(void) {
     ASSERT_EQ_INT(DISPLAY_MODE_STANDARD, bridge.state.job_mode);
     ASSERT_EQ_INT(DISPLAY_MODE_DEEP, bridge.state.default_mode);
 
+    /* 5s timeout from mode ACK (t=1400 + 5000 = 6400) auto-clears mode hint while staying online */
+    ASSERT_FALSE(display_bridge_step(&bridge, 6399u, 0u));
+    ASSERT_TRUE(bridge.state.next_job_effective_hint);
+    ASSERT_TRUE(display_bridge_step(&bridge, 6400u, 0u));
+    ASSERT_FALSE(bridge.state.next_job_effective_hint);
+    ASSERT_EQ_INT(DISPLAY_MODE_SWITCH_IDLE, bridge.state.mode_switch_status);
+    ASSERT_TRUE(bridge.state.link_online);
+
     /* 6s timeout from last valid RX (t=1400 + 6000 = 7400) -> transitions offline */
     ASSERT_FALSE(display_bridge_step(&bridge, 7399u, 0u));
     ASSERT_TRUE(bridge.state.link_online);

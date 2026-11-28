@@ -220,7 +220,7 @@ class ContextBudgetManager:
 
         try:
             engine_state = await self._engine.check_health()
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001
             logger.warning(
                 "Engine health check failed; degrading budget to estimate err=%s",
                 type(exc).__name__,
@@ -239,7 +239,7 @@ class ContextBudgetManager:
             else:
                 warnings.append("推理引擎返回无效 n_ctx，已回退至配置值")
             tokenizer_source = ctx_info.tokenizer_source
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001
             logger.warning(
                 "Engine get_context_info failed; falling back to config n_ctx err=%s",
                 type(exc).__name__,
@@ -489,7 +489,7 @@ class ContextBudgetManager:
             )
         except BudgetUnsatisfiableError:
             raise
-        except Exception:
+        except Exception:  # noqa: BLE001
             return None
 
         if budget_source != BudgetSource.ENGINE:

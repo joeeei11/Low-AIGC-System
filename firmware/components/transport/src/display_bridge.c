@@ -53,7 +53,6 @@ void display_bridge_close(display_bridge_t *bridge) {
 }
 
 bool display_bridge_step(display_bridge_t *bridge, uint64_t now_ms, uint32_t rx_wait_ms) {
-    char tx_buf[DISPLAY_TX_FRAME_MAX + 1u];
     uint8_t rx_chunk[DISPLAY_BRIDGE_RX_CHUNK_SIZE];
     size_t tx_len = 0u;
     bool state_changed = false;
@@ -67,10 +66,10 @@ bool display_bridge_step(display_bridge_t *bridge, uint64_t now_ms, uint32_t rx_
     if (display_state_poll_ping(&bridge->state,
                                 now_ms,
                                 bridge->fw_version,
-                                tx_buf,
-                                sizeof(tx_buf),
+                                bridge->tx_buf,
+                                sizeof(bridge->tx_buf),
                                 &tx_len)) {
-        if (transport_write_all(bridge->transport, (const uint8_t *)tx_buf, tx_len, 50u)) {
+        if (transport_write_all(bridge->transport, (const uint8_t *)bridge->tx_buf, tx_len, 50u)) {
             bridge->tx_ping_count++;
         } else {
             bridge->tx_error_count++;
@@ -105,7 +104,6 @@ display_bridge_result_t display_bridge_send_cmd(display_bridge_t *bridge,
                                                 display_action_t action,
                                                 display_mode_t mode,
                                                 uint32_t *out_cmd_id) {
-    char tx_buf[DISPLAY_TX_FRAME_MAX + 1u];
     size_t tx_len = 0u;
     uint32_t cmd_id = 0u;
     display_state_t rollback_state;
@@ -123,8 +121,8 @@ display_bridge_result_t display_bridge_send_cmd(display_bridge_t *bridge,
     enc_rc = display_state_encode_cmd(&bridge->state,
                                       action,
                                       mode,
-                                      tx_buf,
-                                      sizeof(tx_buf),
+                                      bridge->tx_buf,
+                                      sizeof(bridge->tx_buf),
                                       &tx_len,
                                       &cmd_id);
     if (enc_rc != DISPLAY_ENCODE_OK) {
@@ -132,7 +130,7 @@ display_bridge_result_t display_bridge_send_cmd(display_bridge_t *bridge,
         return DISPLAY_BRIDGE_ERR_ENCODE;
     }
 
-    if (!transport_write_all(bridge->transport, (const uint8_t *)tx_buf, tx_len, 100u)) {
+    if (!transport_write_all(bridge->transport, (const uint8_t *)bridge->tx_buf, tx_len, 100u)) {
         bridge->state = rollback_state;
         bridge->tx_error_count++;
         return DISPLAY_BRIDGE_ERR_TX;

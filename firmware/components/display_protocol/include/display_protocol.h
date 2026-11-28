@@ -14,8 +14,9 @@ extern "C" {
 #define UART_RX_LINE_MAX          1024u
 #define DISPLAY_TX_FRAME_MAX      512u
 #define DISPLAY_JSMN_MAX_TOKENS   64u
-#define DISPLAY_LINK_TIMEOUT_MS   6000u
-#define DISPLAY_PING_INTERVAL_MS  2000u
+#define DISPLAY_LINK_TIMEOUT_MS       6000u
+#define DISPLAY_PING_INTERVAL_MS      2000u
+#define DISPLAY_MODE_HINT_TIMEOUT_MS  5000u
 
 #define DISPLAY_TRANSPORT_MAX     32u
 #define DISPLAY_NODE_IP_MAX       48u
@@ -202,6 +203,7 @@ typedef struct {
     display_mode_switch_status_t mode_switch_status;
     display_mode_t pending_mode;
     bool next_job_effective_hint;
+    uint64_t mode_hint_set_ms;
 
     /* Command, ACK, and periodic ping tracking */
     uint32_t next_cmd_id;

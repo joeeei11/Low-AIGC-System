@@ -997,6 +997,9 @@ bool display_state_apply_frame(display_state_t *state,
     switch (frame->type) {
     case DISPLAY_FRAME_HEARTBEAT:
         state->engine_state = frame->data.heartbeat.engine_state;
+        if (state->default_mode != frame->data.heartbeat.default_mode) {
+            display_state_clear_mode_hint(state);
+        }
         state->default_mode = frame->data.heartbeat.default_mode;
         memcpy(state->transport, frame->data.heartbeat.transport, sizeof(state->transport));
         memcpy(state->node_ip, frame->data.heartbeat.node_ip, sizeof(state->node_ip));
@@ -1010,6 +1013,9 @@ bool display_state_apply_frame(display_state_t *state,
         state->progress_pct = frame->data.job_state.progress_pct;
         state->tok_per_sec_est = frame->data.job_state.tok_per_sec_est;
         state->job_mode = frame->data.job_state.job_mode;
+        if (state->default_mode != frame->data.job_state.default_mode) {
+            display_state_clear_mode_hint(state);
+        }
         state->default_mode = frame->data.job_state.default_mode;
         break;
 
@@ -1034,9 +1040,11 @@ bool display_state_apply_frame(display_state_t *state,
                 if (frame->data.ack.ok) {
                     state->mode_switch_status = DISPLAY_MODE_SWITCH_CONFIRMED;
                     state->next_job_effective_hint = true;
+                    state->mode_hint_set_ms = now_ms;
                 } else {
                     state->mode_switch_status = DISPLAY_MODE_SWITCH_REJECTED;
                     state->next_job_effective_hint = false;
+                    state->mode_hint_set_ms = 0u;
                 }
             }
             state->pending_cmd_id = 0u;
@@ -1060,6 +1068,8 @@ bool display_state_apply_frame(display_state_t *state,
 }
 
 bool display_state_tick(display_state_t *state, uint64_t now_ms) {
+    bool changed = false;
+
     if (state == NULL) {
         return false;
     }
@@ -1067,10 +1077,16 @@ bool display_state_tick(display_state_t *state, uint64_t now_ms) {
         if ((now_ms - state->last_rx_ms) >= (uint64_t)DISPLAY_LINK_TIMEOUT_MS) {
             state->link_online = false;
             recompute_derived_state(state);
-            return true;
+            changed = true;
         }
     }
-    return false;
+    if (state->next_job_effective_hint && now_ms >= state->mode_hint_set_ms) {
+        if ((now_ms - state->mode_hint_set_ms) >= (uint64_t)DISPLAY_MODE_HINT_TIMEOUT_MS) {
+            display_state_clear_mode_hint(state);
+            changed = true;
+        }
+    }
+    return changed;
 }
 
 void display_state_clear_mode_hint(display_state_t *state) {
@@ -1078,6 +1094,7 @@ void display_state_clear_mode_hint(display_state_t *state) {
         return;
     }
     state->next_job_effective_hint = false;
+    state->mode_hint_set_ms = 0u;
     if (state->mode_switch_status == DISPLAY_MODE_SWITCH_CONFIRMED ||
         state->mode_switch_status == DISPLAY_MODE_SWITCH_REJECTED) {
         state->mode_switch_status = DISPLAY_MODE_SWITCH_IDLE;
@@ -1140,6 +1157,7 @@ display_encode_result_t display_state_encode_cmd(display_state_t *state,
         state->pending_mode = mode;
         state->mode_switch_status = DISPLAY_MODE_SWITCH_PENDING;
         state->next_job_effective_hint = false;
+        state->mode_hint_set_ms = 0u;
     }
     if (out_cmd_id != NULL) {
         *out_cmd_id = cmd_id;
@@ -1231,7 +1249,6 @@ display_encode_result_t display_encode_ping(const char *fw_version,
                                             char *out_buf,
                                             size_t out_cap,
                                             size_t *out_len) {
-    char tmp[DISPLAY_TX_FRAME_MAX + 2u];
     size_t fw_len;
     int n;
 
@@ -1244,14 +1261,14 @@ display_encode_result_t display_encode_ping(const char *fw_version,
         return DISPLAY_ENCODE_ERR_TOO_LONG;
     }
 
-    n = snprintf(tmp, sizeof(tmp),
+    n = snprintf(out_buf, out_cap,
                  "{\"v\":%d,\"type\":\"ping\",\"fw\":\"%s\"}\n",
                  DISPLAY_PROTOCOL_VERSION, fw_version);
     if (n < 0 || (size_t)n > DISPLAY_TX_FRAME_MAX || (size_t)n >= out_cap) {
+        out_buf[0] = '\0';
         return DISPLAY_ENCODE_ERR_TOO_LONG;
     }
 
-    memcpy(out_buf, tmp, (size_t)n + 1u);
     if (out_len != NULL) {
         *out_len = (size_t)n;
     }
@@ -1264,7 +1281,6 @@ display_encode_result_t display_encode_cmd(uint32_t cmd_id,
                                            char *out_buf,
                                            size_t out_cap,
                                            size_t *out_len) {
-    char tmp[DISPLAY_TX_FRAME_MAX + 2u];
     const char *action_str;
     int n;
 
@@ -1282,22 +1298,22 @@ display_encode_result_t display_encode_cmd(uint32_t cmd_id,
         if (mode_str[0] == '\0') {
             return DISPLAY_ENCODE_ERR_INVALID_ARG;
         }
-        n = snprintf(tmp, sizeof(tmp),
+        n = snprintf(out_buf, out_cap,
                      "{\"v\":%d,\"type\":\"cmd\",\"cmd_id\":%" PRIu32
                      ",\"action\":\"%s\",\"mode\":\"%s\"}\n",
                      DISPLAY_PROTOCOL_VERSION, cmd_id, action_str, mode_str);
     } else {
-        n = snprintf(tmp, sizeof(tmp),
+        n = snprintf(out_buf, out_cap,
                      "{\"v\":%d,\"type\":\"cmd\",\"cmd_id\":%" PRIu32
                      ",\"action\":\"%s\"}\n",
                      DISPLAY_PROTOCOL_VERSION, cmd_id, action_str);
     }
 
     if (n < 0 || (size_t)n > DISPLAY_TX_FRAME_MAX || (size_t)n >= out_cap) {
+        out_buf[0] = '\0';
         return DISPLAY_ENCODE_ERR_TOO_LONG;
     }
 
-    memcpy(out_buf, tmp, (size_t)n + 1u);
     if (out_len != NULL) {
         *out_len = (size_t)n;
     }

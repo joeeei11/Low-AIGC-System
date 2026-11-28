@@ -5,7 +5,7 @@ import logging
 import sqlite3
 import threading
 import time
-from collections.abc import AsyncIterator, Callable, Sequence
+from collections.abc import AsyncIterator, Callable
 from pathlib import Path
 from typing import Any
 
@@ -25,7 +25,7 @@ from app.inference.base import (
     estimate_tokens,
 )
 from app.main import create_app
-from app.models import BudgetSource, EngineState, RewriteMode, WarningType
+from app.models import BudgetSource, EngineState, WarningType
 from app.quality import detect_quality_warnings
 from app.security import NetworkAllowlist
 
@@ -271,6 +271,58 @@ def test_empty_output_retries_once_with_original_params_and_persists_retry_count
         assert detail["status"] == "completed"
         assert detail["output_text"] == "重试后得到的自然改写结果。"
         assert detail["segments"][0]["retry_count"] == 1
+
+
+def test_segment_retry_emits_empty_token_delta_reset_before_attempt_1(
+    tmp_path: Path,
+) -> None:
+    attempts = 0
+
+    async def handler(req: RewriteRequest, _idx: int) -> AsyncIterator[StreamEvent]:
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            yield StreamDeltaEvent(delta="被截断的废弃前缀", timestamp=time.monotonic())
+            yield StreamEndEvent("length", 12, time.monotonic())
+            return
+        yield StreamDeltaEvent(delta="重试后的完整改写。", timestamp=time.monotonic())
+        yield StreamEndEvent("stop", 14, time.monotonic())
+
+    engine = ScriptedStreamEngine(handler=handler)
+    cfg = _make_config(tmp_path)
+    app = create_app(config=cfg, engine=engine)
+
+    with TestClient(app) as client, client.websocket_connect("/ws") as ws:
+        assert ws.receive_json()["event"] == "snapshot"
+        r = client.post("/api/jobs", json={"text": "验证分片重试时清空流式预览的原文。"})
+        assert r.status_code == 201
+        job_id = r.json()["job_id"]
+
+        token_deltas: list[dict[str, Any]] = []
+        while True:
+            msg = ws.receive_json()
+            if msg["event"] == "token_delta" and msg["job_id"] == job_id:
+                token_deltas.append(msg)
+            if msg["event"] == "stats_updated":
+                break
+
+    assert attempts == 2
+    assert [m["delta"] for m in token_deltas] == [
+        "被截断的废弃前缀",
+        "",
+        "重试后的完整改写。",
+    ]
+    reset_evt = token_deltas[1]
+    assert set(reset_evt.keys()) == {
+        "seq",
+        "event",
+        "job_id",
+        "seg_index",
+        "delta",
+        "tok_per_sec_est",
+    }
+    assert reset_evt["seg_index"] == 0
+    assert reset_evt["tok_per_sec_est"] == 0.0
 
 
 def test_empty_output_retry_exhausted_fails_preserves_completed_and_advances_queue(
@@ -961,9 +1013,11 @@ def test_network_allowlist_unit_and_http_403_ws_1008(tmp_path: Path) -> None:
             assert resp.status_code == 403
             assert resp.json() == {"detail": "访问来源不被允许"}
 
-        with pytest.raises(WebSocketDisconnect) as exc_info:
-            with blocked_client.websocket_connect("/ws"):
-                pass
+        with (
+            pytest.raises(WebSocketDisconnect) as exc_info,
+            blocked_client.websocket_connect("/ws"),
+        ):
+            pass
         assert exc_info.value.code == 1008
 
     # Allowed LAN client IP -> succeeds cleanly
@@ -1007,17 +1061,16 @@ def test_runtime_logs_never_leak_source_or_output_text(
     )
     app = create_app(config=cfg, engine=engine)
 
-    with caplog.at_level(logging.DEBUG):
-        with TestClient(app) as client:
-            r1 = client.post("/api/jobs", json={"text": secret_source})
-            assert r1.status_code == 201
-            _wait_for_status(client, r1.json()["job_id"], {"completed"})
+    with caplog.at_level(logging.DEBUG), TestClient(app) as client:
+        r1 = client.post("/api/jobs", json={"text": secret_source})
+        assert r1.status_code == 201
+        _wait_for_status(client, r1.json()["job_id"], {"completed"})
 
-            r2 = client.post("/api/jobs", json={"text": "触发超时秘文SECRET_TIMEOUT_BODY"})
-            assert r2.status_code == 201
-            _wait_for_status(client, r2.json()["job_id"], {"failed"})
+        r2 = client.post("/api/jobs", json={"text": "触发超时秘文SECRET_TIMEOUT_BODY"})
+        assert r2.status_code == 201
+        _wait_for_status(client, r2.json()["job_id"], {"failed"})
 
-            client.delete("/api/history/texts")
+        client.delete("/api/history/texts")
 
     all_logs = "\n".join(rec.getMessage() for rec in caplog.records)
     for forbidden in (

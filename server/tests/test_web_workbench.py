@@ -21,7 +21,7 @@ from app.inference.base import (
     estimate_tokens,
 )
 from app.main import create_app
-from app.models import BudgetSource, EngineState, RewriteMode
+from app.models import BudgetSource, EngineState
 
 WORKTREE_ROOT = Path(__file__).resolve().parents[2]
 WEB_DIR = WORKTREE_ROOT / "web"
@@ -254,158 +254,156 @@ def test_workbench_e2e_smoke_submit_stream_queue_pause_resume_cancel_warnings_cl
     cfg = _make_config(tmp_path)
     app = create_app(config=cfg, engine=engine)
 
-    with TestClient(app) as client:
-        with client.websocket_connect("/ws") as ws:
-            snap = ws.receive_json()
-            assert snap["event"] == "snapshot"
-            assert snap["seq"] >= 1
-            boot_id_1 = snap["boot_id"]
-            assert snap["data"]["default_mode"] == "standard"
-            assert snap["data"]["engine_state"] == "ready"
-            assert snap["data"]["display_connected"] is True
-            assert snap["data"]["display_transport"] == "usb_serial"
-            last_seq = snap["seq"]
+    with TestClient(app) as client, client.websocket_connect("/ws") as ws:
+        snap = ws.receive_json()
+        assert snap["event"] == "snapshot"
+        assert snap["seq"] >= 1
+        boot_id_1 = snap["boot_id"]
+        assert snap["data"]["default_mode"] == "standard"
+        assert snap["data"]["engine_state"] == "ready"
+        assert snap["data"]["display_connected"] is True
+        assert snap["data"]["display_transport"] == "usb_serial"
+        last_seq = snap["seq"]
 
-            # Submit Job 1 (2 segments) with explicit conservative mode; hold seg 1 on a gate
-            _, gate_seg0 = engine.gate_segment(0)
-            _, gate_seg1 = engine.gate_segment(1)
-            source_job1 = (
-                "在2025年3月的评估中，增长率达到3.5%，采用RK3576平台，并引用了《旧规范》。\n\n"
-                "第二段用于验证分片暂停、继续与流式同步闭环。"
-            )
-            r1 = client.post(
-                "/api/jobs",
-                json={"text": source_job1, "mode": "conservative"},
-            )
-            assert r1.status_code == 201
-            job1_id = r1.json()["job_id"]
-            assert r1.json()["mode"] == "conservative"
+        # Submit Job 1 (2 segments) with explicit conservative mode; hold seg 1 on a gate
+        _, gate_seg0 = engine.gate_segment(0)
+        _, gate_seg1 = engine.gate_segment(1)
+        source_job1 = (
+            "在2025年3月的评估中，增长率达到3.5%，采用RK3576平台，并引用了《旧规范》。\n\n"
+            "第二段用于验证分片暂停、继续与流式同步闭环。"
+        )
+        r1 = client.post(
+            "/api/jobs",
+            json={"text": source_job1, "mode": "conservative"},
+        )
+        assert r1.status_code == 201
+        job1_id = r1.json()["job_id"]
+        assert r1.json()["mode"] == "conservative"
 
-            # Switch global default_mode to deep while job1 is active
-            mode_resp = client.put("/api/mode", json={"mode": "deep"})
-            assert mode_resp.status_code == 200
-            assert mode_resp.json() == {"ok": True, "default_mode": "deep"}
+        # Switch global default_mode to deep while job1 is active
+        mode_resp = client.put("/api/mode", json={"mode": "deep"})
+        assert mode_resp.status_code == 200
+        assert mode_resp.json() == {"ok": True, "default_mode": "deep"}
 
-            # Submit Job 2 without mode -> locks to new default_mode ("deep") and queues at pos 1
-            r2 = client.post(
-                "/api/jobs",
-                json={"text": "第二篇排队稿件，用于测试排队序号与取消功能。"},
-            )
-            assert r2.status_code == 201
-            job2_id = r2.json()["job_id"]
-            assert r2.json()["mode"] == "deep"
-            assert r2.json()["queue_position"] == 1
+        # Submit Job 2 without mode -> locks to new default_mode ("deep") and queues at pos 1
+        r2 = client.post(
+            "/api/jobs",
+            json={"text": "第二篇排队稿件，用于测试排队序号与取消功能。"},
+        )
+        assert r2.status_code == 201
+        job2_id = r2.json()["job_id"]
+        assert r2.json()["mode"] == "deep"
+        assert r2.json()["queue_position"] == 1
 
-            # Request pause on Job 1 while seg 0 is running, then release seg 0 -> pauses cleanly
-            _wait_for_status(client, job1_id, {"running"})
-            pause_resp = client.post(f"/api/jobs/{job1_id}/pause")
-            assert pause_resp.status_code == 200
-            assert pause_resp.json()["ok"] is True
-            assert pause_resp.json()["status"] == "pausing"
-            v_pausing = pause_resp.json()["control_version"]
+        # Request pause on Job 1 while seg 0 is running, then release seg 0 -> pauses cleanly
+        _wait_for_status(client, job1_id, {"running"})
+        pause_resp = client.post(f"/api/jobs/{job1_id}/pause")
+        assert pause_resp.status_code == 200
+        assert pause_resp.json()["ok"] is True
+        assert pause_resp.json()["status"] == "pausing"
+        v_pausing = pause_resp.json()["control_version"]
 
-            gate_seg0.set()
-            paused_detail = _wait_for_status(client, job1_id, {"paused"})
-            assert paused_detail["seg_done"] == 1
-            assert paused_detail["seg_total"] == 2
-            assert paused_detail["control_version"] > v_pausing
-            assert paused_detail["mode"] == "conservative"
+        gate_seg0.set()
+        paused_detail = _wait_for_status(client, job1_id, {"paused"})
+        assert paused_detail["seg_done"] == 1
+        assert paused_detail["seg_total"] == 2
+        assert paused_detail["control_version"] > v_pausing
+        assert paused_detail["mode"] == "conservative"
 
-            # Cancel queued Job 2
-            cancel_r2 = client.post(f"/api/jobs/{job2_id}/cancel")
-            assert cancel_r2.status_code == 200
-            assert cancel_r2.json()["ok"] is True
-            assert cancel_r2.json()["status"] == "cancelled"
+        # Cancel queued Job 2
+        cancel_r2 = client.post(f"/api/jobs/{job2_id}/cancel")
+        assert cancel_r2.status_code == 200
+        assert cancel_r2.json()["ok"] is True
+        assert cancel_r2.json()["status"] == "cancelled"
 
-            # Submit Job 3 while Job 1 is paused -> remains queued & untouched by clear_history_texts
-            r3 = client.post(
-                "/api/jobs",
-                json={"text": "第三篇稿件，在暂停期间排队，不应被清空历史正文影响。"},
-            )
-            assert r3.status_code == 201
-            job3_id = r3.json()["job_id"]
+        # Submit Job 3 while Job 1 is paused -> remains queued & untouched by clear_history_texts
+        r3 = client.post(
+            "/api/jobs",
+            json={"text": "第三篇稿件，在暂停期间排队，不应被清空历史正文影响。"},
+        )
+        assert r3.status_code == 201
+        job3_id = r3.json()["job_id"]
 
-            # Resume Job 1 and let seg 1 finish
-            resume_resp = client.post(f"/api/jobs/{job1_id}/resume")
-            assert resume_resp.status_code == 200
-            assert resume_resp.json()["ok"] is True
-            assert resume_resp.json()["status"] == "running"
+        # Resume Job 1 and let seg 1 finish
+        resume_resp = client.post(f"/api/jobs/{job1_id}/resume")
+        assert resume_resp.status_code == 200
+        assert resume_resp.json()["ok"] is True
+        assert resume_resp.json()["status"] == "running"
 
-            gate_seg1.set()
-            done1 = _wait_for_status(client, job1_id, {"completed"})
-            assert done1["status"] == "completed"
-            assert done1["mode"] == "conservative"
-            assert done1["has_text"] is True
-            assert done1["source_text"] == source_job1
-            assert done1["output_text"] is not None
-            assert done1["warnings_count"] >= 4
-            seg0_warnings = {w["type"]: w for w in done1["segments"][0]["warnings"]}
-            assert {"number", "date", "latin", "quoted"}.issubset(seg0_warnings.keys())
-            assert "3.5%" in seg0_warnings["number"]["missing"]
-            assert "35%" in seg0_warnings["number"]["added"]
+        gate_seg1.set()
+        done1 = _wait_for_status(client, job1_id, {"completed"})
+        assert done1["status"] == "completed"
+        assert done1["mode"] == "conservative"
+        assert done1["has_text"] is True
+        assert done1["source_text"] == source_job1
+        assert done1["output_text"] is not None
+        assert done1["warnings_count"] >= 4
+        seg0_warnings = {w["type"]: w for w in done1["segments"][0]["warnings"]}
+        assert {"number", "date", "latin", "quoted"}.issubset(seg0_warnings.keys())
+        assert "3.5%" in seg0_warnings["number"]["missing"]
+        assert "35%" in seg0_warnings["number"]["added"]
 
-            # Wait for Job 3 to finish as well, then create a paused Job 4 to verify privacy clear scope
-            _wait_for_status(client, job3_id, {"completed"})
+        # Wait for Job 3 to finish as well, then create a paused Job 4 to verify privacy clear scope
+        _wait_for_status(client, job3_id, {"completed"})
 
-            # Collect WS events up to job3 completion and confirm strictly monotonic seq
-            events = _recv_until(
-                ws,
-                lambda m: (
-                    m.get("event") == "job_updated"
-                    and m.get("job", {}).get("job_id") == job3_id
-                    and m.get("job", {}).get("status") == "completed"
-                ),
-                max_messages=200,
-            )
-            event_types = {m["event"] for m in events}
-            assert "token_delta" in event_types
-            assert "segment_done" in event_types
-            assert "job_updated" in event_types
-            assert "mode_changed" in event_types
-            assert "stats_updated" in event_types
-            for msg in events:
-                assert msg["seq"] == last_seq + 1
-                last_seq = msg["seq"]
+        # Collect WS events up to job3 completion and confirm strictly monotonic seq
+        events = _recv_until(
+            ws,
+            lambda m: (
+                m.get("event") == "job_updated"
+                and m.get("job", {}).get("job_id") == job3_id
+                and m.get("job", {}).get("status") == "completed"
+            ),
+            max_messages=200,
+        )
+        event_types = {m["event"] for m in events}
+        assert "token_delta" in event_types
+        assert "segment_done" in event_types
+        assert "job_updated" in event_types
+        assert "mode_changed" in event_types
+        assert "stats_updated" in event_types
+        for msg in events:
+            assert msg["seq"] == last_seq + 1
+            last_seq = msg["seq"]
 
-            # Submit Job 4 and hold it running, then pause it so it stays non-terminal across clear & restart
-            seg4_idx = len(engine.calls)
-            started4, gate4 = engine.gate_segment(seg4_idx)
-            r4 = client.post(
-                "/api/jobs",
-                json={"text": "第四篇暂停中的稿件正文。\n\n第四篇第二分片。"},
-            )
-            assert r4.status_code == 201
-            job4_id = r4.json()["job_id"]
-            _wait_for_status(client, job4_id, {"running"})
-            client.post(f"/api/jobs/{job4_id}/pause")
-            gate4.set()
-            _wait_for_status(client, job4_id, {"paused"})
+        # Submit Job 4 and hold it running, then pause it so it stays non-terminal across clear & restart
+        seg4_idx = len(engine.calls)
+        _started4, gate4 = engine.gate_segment(seg4_idx)
+        r4 = client.post(
+            "/api/jobs",
+            json={"text": "第四篇暂停中的稿件正文。\n\n第四篇第二分片。"},
+        )
+        assert r4.status_code == 201
+        job4_id = r4.json()["job_id"]
+        _wait_for_status(client, job4_id, {"running"})
+        client.post(f"/api/jobs/{job4_id}/pause")
+        gate4.set()
+        _wait_for_status(client, job4_id, {"paused"})
 
-            # Clear finished history texts -> clears job1, job2, job3; leaves paused job4 intact
-            clear_resp = client.delete("/api/history/texts")
-            assert clear_resp.status_code == 200
-            assert clear_resp.json()["ok"] is True
-            assert clear_resp.json()["cleared_jobs"] == 3
+        # Clear finished history texts -> clears job1, job2, job3; leaves paused job4 intact
+        clear_resp = client.delete("/api/history/texts")
+        assert clear_resp.status_code == 200
+        assert clear_resp.json()["ok"] is True
+        assert clear_resp.json()["cleared_jobs"] == 3
 
-            cleared_job1 = client.get(f"/api/jobs/{job1_id}").json()
-            assert cleared_job1["has_text"] is False
-            assert cleared_job1["source_text"] is None
-            assert cleared_job1["output_text"] is None
+        cleared_job1 = client.get(f"/api/jobs/{job1_id}").json()
+        assert cleared_job1["has_text"] is False
+        assert cleared_job1["source_text"] is None
+        assert cleared_job1["output_text"] is None
 
-            preserved_job4 = client.get(f"/api/jobs/{job4_id}").json()
-            assert preserved_job4["has_text"] is True
-            assert preserved_job4["source_text"] is not None
+        preserved_job4 = client.get(f"/api/jobs/{job4_id}").json()
+        assert preserved_job4["has_text"] is True
+        assert preserved_job4["source_text"] is not None
 
     # Simulate Inference Node restart on the same SQLite DB -> new boot_id, snapshot recovery
     app2 = create_app(config=cfg, engine=FakeInferenceEngine())
-    with TestClient(app2) as client2:
-        with client2.websocket_connect("/ws") as ws2:
-            snap2 = ws2.receive_json()
-            assert snap2["event"] == "snapshot"
-            assert snap2["boot_id"] != boot_id_1
-            assert snap2["seq"] == 1
-            assert snap2["data"]["default_mode"] == "deep"
-            assert snap2["data"]["active_job"] is not None
-            assert snap2["data"]["active_job"]["job_id"] == job4_id
-            assert snap2["data"]["active_job"]["status"] == "paused"
-            assert snap2["data"]["stats"]["total_jobs"] == 2
+    with TestClient(app2) as client2, client2.websocket_connect("/ws") as ws2:
+        snap2 = ws2.receive_json()
+        assert snap2["event"] == "snapshot"
+        assert snap2["boot_id"] != boot_id_1
+        assert snap2["seq"] == 1
+        assert snap2["data"]["default_mode"] == "deep"
+        assert snap2["data"]["active_job"] is not None
+        assert snap2["data"]["active_job"]["job_id"] == job4_id
+        assert snap2["data"]["active_job"]["status"] == "paused"
+        assert snap2["data"]["stats"]["total_jobs"] == 2

@@ -215,20 +215,19 @@ def test_mode_presets_and_anti_thinking_payload_all_three_modes(
         RewriteMode.DEEP: (0.72, 0.9, 0.3, 0.0),
     }
 
-    with caplog.at_level(logging.DEBUG):
-        with TestClient(app) as client:
-            for mode in (
-                RewriteMode.CONSERVATIVE,
-                RewriteMode.STANDARD,
-                RewriteMode.DEEP,
-            ):
-                r = client.post(
-                    "/api/jobs", json={"text": secret_source, "mode": mode.value}
-                )
-                assert r.status_code == 201
-                detail = _wait_for_job_terminal(client, r.json()["job_id"])
-                assert detail["status"] == "completed"
-                assert detail["mode"] == mode.value
+    with caplog.at_level(logging.DEBUG), TestClient(app) as client:
+        for mode in (
+            RewriteMode.CONSERVATIVE,
+            RewriteMode.STANDARD,
+            RewriteMode.DEEP,
+        ):
+            r = client.post(
+                "/api/jobs", json={"text": secret_source, "mode": mode.value}
+            )
+            assert r.status_code == 201
+            detail = _wait_for_job_terminal(client, r.json()["job_id"])
+            assert detail["status"] == "completed"
+            assert detail["mode"] == mode.value
 
     assert len(captured_chat_payloads) == 3
     for mode, payload in zip(
@@ -1036,3 +1035,32 @@ async def test_health_error_variants_and_direct_stream_aclose() -> None:
         assert closed is True
     finally:
         await adapter.close()
+
+
+@pytest.mark.asyncio
+async def test_llama_adapter_lazy_client_and_default_port_8181(tmp_path: Path) -> None:
+    cfg = AppConfig(db_path=str(tmp_path / "lazy.db"))
+    assert cfg.llama_base_url == "http://127.0.0.1:8181"
+
+    app = create_app(config=cfg)
+    engine = app.state.orchestrator.engine
+    assert isinstance(engine, LlamaServerAdapter)
+    assert engine.base_url == "http://127.0.0.1:8181"
+    # Module/factory creation must NOT allocate an httpx.AsyncClient eagerly
+    assert engine._client is None
+    # Closing before any network call is safe
+    await engine.close()
+    assert engine._client is None
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.url.port == 8181
+        assert request.url.path == "/health"
+        return httpx.Response(200, json={"status": "ok"})
+
+    adapter = LlamaServerAdapter(transport=httpx.MockTransport(handler))
+    assert adapter.base_url == "http://127.0.0.1:8181"
+    assert adapter._client is None
+    assert await adapter.check_health() == EngineState.READY
+    assert adapter._client is not None
+    await adapter.close()
+    assert adapter._client is None

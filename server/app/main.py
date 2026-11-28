@@ -1,8 +1,8 @@
 from __future__ import annotations
 
+import mimetypes
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-import mimetypes
 from pathlib import Path
 from typing import Any
 
