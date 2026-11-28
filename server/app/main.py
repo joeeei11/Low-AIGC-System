@@ -30,6 +30,9 @@ from app.orchestrator import (
     Orchestrator,
     TextTooLongError,
 )
+from app.transport.base import DisplayTransport
+from app.transport.display_link import DisplayLinkManager
+from app.transport.serial_transport import UsbSerialDisplayTransport
 from app.ws import EventHub
 
 
@@ -38,6 +41,7 @@ def create_app(
     config: AppConfig | None = None,
     engine: InferenceEngine | None = None,
     event_hub: EventHub | None = None,
+    display_transport: DisplayTransport | None = None,
 ) -> FastAPI:
     """Application factory enabling dependency injection for Testing Seam 1 and production."""
     cfg = config or AppConfig.from_env()
@@ -51,12 +55,34 @@ def create_app(
         event_hub=hub,
     )
 
+    resolved_transport = display_transport
+    if resolved_transport is None and cfg.display_serial_port is not None:
+        resolved_transport = UsbSerialDisplayTransport(
+            port=cfg.display_serial_port,
+            baudrate=cfg.display_baudrate,
+            discovery_listen_s=cfg.display_discovery_listen_s,
+        )
+
+    display_link: DisplayLinkManager | None = None
+    if resolved_transport is not None:
+        display_link = DisplayLinkManager(
+            orchestrator=orchestrator,
+            transport=resolved_transport,
+            heartbeat_interval_s=cfg.display_heartbeat_interval_s,
+            offline_timeout_s=cfg.display_offline_timeout_s,
+            job_state_throttle_s=cfg.display_job_state_throttle_s,
+        )
+
     @asynccontextmanager
     async def lifespan(application: FastAPI) -> AsyncIterator[None]:
         await orchestrator.start()
+        if display_link is not None:
+            await display_link.start()
         try:
             yield
         finally:
+            if display_link is not None:
+                await display_link.stop()
             await orchestrator.stop()
 
     application = FastAPI(
@@ -66,6 +92,7 @@ def create_app(
     )
     application.state.config = cfg
     application.state.orchestrator = orchestrator
+    application.state.display_link = display_link
 
     @application.get("/api/health", response_model=HealthResponse)
     async def get_health() -> HealthResponse:
