@@ -8,14 +8,32 @@
 </head>
 <body>
   <div class="app-shell">
-    <!-- Top Header: Brand + Device/Link Status Pills -->
+    <!-- Top Header: Brand + Inline Default Mode Control + Telemetry Pills -->
     <header class="topbar">
       <div class="topbar-brand">
         <div class="brand-mark" aria-hidden="true">文</div>
         <div>
           <h1 class="brand-title">离线中文改写工作台</h1>
-          <p class="brand-subtitle">边缘推理节点 · 本地流式改写 · 隐私正文不出局域网</p>
+          <p class="brand-subtitle">Edge AIGC Rewriter · RK3576 本地推理 · 隐私正文不出局域网</p>
         </div>
+      </div>
+
+      <div class="topbar-mode" aria-labelledby="default-mode-heading" title="仅对新提交任务生效，不影响当前及排队任务，与显示终端双向同步">
+        <span id="default-mode-heading" class="topbar-mode-label">默认模式</span>
+        <div class="segmented-control" role="radiogroup" aria-label="全局默认改写模式">
+          <button type="button" class="seg-btn" data-default-mode="conservative" aria-pressed="false">
+            保守润色
+          </button>
+          <button type="button" class="seg-btn active" data-default-mode="standard" aria-pressed="true">
+            标准降AI
+          </button>
+          <button type="button" class="seg-btn" data-default-mode="deep" aria-pressed="false">
+            深度改写
+          </button>
+        </div>
+        <span id="default-mode-sync-note" class="sr-only">
+          控制未单独指定模式的新提交任务；与显示终端双向实时同步。
+        </span>
       </div>
 
       <div class="status-group" aria-label="系统与链路状态">
@@ -33,30 +51,6 @@
         </span>
       </div>
     </header>
-
-    <!-- Global Default Rewrite Mode Control Bar -->
-    <section class="card default-mode-bar" aria-labelledby="default-mode-heading">
-      <div class="default-mode-info">
-        <div class="default-mode-title-row">
-          <h2 id="default-mode-heading" class="section-title">全局默认改写模式</h2>
-          <span class="scope-badge">新任务生效，不影响当前及排队任务</span>
-        </div>
-        <p id="default-mode-sync-note" class="muted-text">
-          控制未单独指定模式的新提交任务；与显示终端双向实时同步。
-        </p>
-      </div>
-      <div class="segmented-control" role="radiogroup" aria-label="全局默认改写模式">
-        <button type="button" class="seg-btn" data-default-mode="conservative" aria-pressed="false">
-          保守润色
-        </button>
-        <button type="button" class="seg-btn active" data-default-mode="standard" aria-pressed="true">
-          标准降AI
-        </button>
-        <button type="button" class="seg-btn" data-default-mode="deep" aria-pressed="false">
-          深度改写
-        </button>
-      </div>
-    </section>
 
     <!-- Main Two-Column Workbench Workspace -->
     <main class="workspace-grid">

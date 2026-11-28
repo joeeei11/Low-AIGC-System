@@ -1,0 +1,28 @@
+[Unit]
+Description=Edge AIGC Rewriter - Orchestration Service & Web Workbench
+After=network-online.target aigc-rkllm.service
+Wants=network-online.target aigc-rkllm.service
+StartLimitIntervalSec=120
+StartLimitBurst=5
+
+[Service]
+Type=simple
+User=lckfb
+Group=dialout
+SupplementaryGroups=lckfb
+WorkingDirectory=/home/lckfb/08-AIGCwriter/server
+
+Environment=SERVER_HOST=0.0.0.0
+Environment=PORT=8000
+Environment=AIGC_ENGINE=rkllm
+Environment=AIGC_RKLLM_BASE_URL=http://127.0.0.1:8182
+Environment=AIGC_N_CTX=2048
+ExecStart=/home/lckfb/08-AIGCwriter/server/scripts/start_server.sh
+
+Restart=on-failure
+RestartSec=5
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

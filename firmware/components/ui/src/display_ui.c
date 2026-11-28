@@ -7,34 +7,44 @@
 #include <stdio.h>
 #include <string.h>
 
-/* Color palette: high-contrast dark slate theme for 2.0" IPS 240x320 LCD */
-#define UI_COLOR_BG          lv_color_hex(0x0F172A)
-#define UI_COLOR_CARD        lv_color_hex(0x1E293B)
-#define UI_COLOR_BORDER      lv_color_hex(0x334155)
-#define UI_COLOR_TEXT        lv_color_hex(0xF8FAFC)
-#define UI_COLOR_MUTED       lv_color_hex(0x94A3B8)
-#define UI_COLOR_GREEN       lv_color_hex(0x10B981)
-#define UI_COLOR_AMBER       lv_color_hex(0xF59E0B)
-#define UI_COLOR_RED         lv_color_hex(0xEF4444)
-#define UI_COLOR_BLUE        lv_color_hex(0x3B82F6)
-#define UI_COLOR_OFFLINE     lv_color_hex(0x475569)
-#define UI_COLOR_NAV_BG      lv_color_hex(0x0B1120)
+/*
+ * Figma AIGCwriter Tokens — Obsidian Precision (240x320 IPS Portrait)
+ * Solid-surface layering + 1px borders + zero shadow blur for high-FPS LVGL rendering.
+ */
+#define UI_COLOR_BG           lv_color_hex(0x090B10) /* bg/canvas */
+#define UI_COLOR_SURFACE      lv_color_hex(0x11151E) /* bg/surface */
+#define UI_COLOR_ELEVATED     lv_color_hex(0x181E2B) /* bg/elevated */
+#define UI_COLOR_NAV_BG       lv_color_hex(0x0C1017) /* bg/nav */
+#define UI_COLOR_BORDER       lv_color_hex(0x232B3B) /* border/subtle */
+#define UI_COLOR_TEXT         lv_color_hex(0xF3F6FC) /* text/primary */
+#define UI_COLOR_MUTED        lv_color_hex(0x8E9BB0) /* text/secondary */
+#define UI_COLOR_DIM          lv_color_hex(0x5B677D) /* text/muted */
+#define UI_COLOR_ACCENT       lv_color_hex(0x38BDF8) /* accent/primary */
+#define UI_COLOR_ACCENT_SOFT  lv_color_hex(0x122B3B) /* accent/primary-soft */
+#define UI_COLOR_GREEN        lv_color_hex(0x22C55E) /* status/success */
+#define UI_COLOR_GREEN_SOFT   lv_color_hex(0x0F291E) /* status/success-soft */
+#define UI_COLOR_AMBER        lv_color_hex(0xF59E0B) /* status/warning */
+#define UI_COLOR_AMBER_SOFT   lv_color_hex(0x2D210B) /* status/warning-soft */
+#define UI_COLOR_RED          lv_color_hex(0xF43F5E) /* status/danger */
+#define UI_COLOR_RED_SOFT     lv_color_hex(0x2E121B) /* status/danger-soft */
+#define UI_COLOR_OFFLINE      lv_color_hex(0x475569) /* status/offline */
 
-#define UI_SCREEN_W          240
-#define UI_SCREEN_H          320
-#define UI_NAV_H             44
-#define UI_BODY_H            (UI_SCREEN_H - UI_NAV_H)
+#define UI_SCREEN_W           240
+#define UI_SCREEN_H           320
+#define UI_TOPBAR_H           34
+#define UI_NAV_H              44
+#define UI_BODY_H             (UI_SCREEN_H - UI_NAV_H)
 
 static void update_nav_highlight(display_ui_t *ui, uint8_t page_idx) {
     uint8_t i;
     ui->active_page = page_idx;
     for (i = 0u; i < 3u; i++) {
         if (i == page_idx) {
-            lv_obj_set_style_bg_color(ui->nav_btns[i], UI_COLOR_BLUE, 0);
-            lv_obj_set_style_text_color(ui->nav_btns[i], UI_COLOR_TEXT, 0);
+            lv_obj_clear_flag(ui->nav_indicators[i], LV_OBJ_FLAG_HIDDEN);
+            lv_obj_set_style_text_color(ui->nav_labels[i], UI_COLOR_ACCENT, 0);
         } else {
-            lv_obj_set_style_bg_color(ui->nav_btns[i], UI_COLOR_NAV_BG, 0);
-            lv_obj_set_style_text_color(ui->nav_btns[i], UI_COLOR_MUTED, 0);
+            lv_obj_add_flag(ui->nav_indicators[i], LV_OBJ_FLAG_HIDDEN);
+            lv_obj_set_style_text_color(ui->nav_labels[i], UI_COLOR_MUTED, 0);
         }
     }
 }
@@ -96,31 +106,67 @@ static void on_mode_btn_clicked(lv_event_t *e) {
     }
 }
 
-static lv_obj_t *create_card(lv_obj_t *parent, lv_coord_t w, lv_coord_t h) {
+static lv_obj_t *create_topbar(lv_obj_t *parent) {
+    lv_obj_t *bar = lv_obj_create(parent);
+    lv_obj_set_size(bar, UI_SCREEN_W, UI_TOPBAR_H);
+    lv_obj_align(bar, LV_ALIGN_TOP_MID, 0, 0);
+    lv_obj_set_style_bg_color(bar, UI_COLOR_NAV_BG, 0);
+    lv_obj_set_style_border_color(bar, UI_COLOR_BORDER, 0);
+    lv_obj_set_style_border_side(bar, LV_BORDER_SIDE_BOTTOM, 0);
+    lv_obj_set_style_border_width(bar, 1, 0);
+    lv_obj_set_style_radius(bar, 0, 0);
+    lv_obj_set_style_pad_hor(bar, 12, 0);
+    lv_obj_set_style_pad_ver(bar, 0, 0);
+    lv_obj_set_style_shadow_width(bar, 0, 0);
+    lv_obj_clear_flag(bar, LV_OBJ_FLAG_SCROLLABLE);
+    return bar;
+}
+
+static lv_obj_t *create_card(lv_obj_t *parent, lv_coord_t w, lv_coord_t h, lv_coord_t radius) {
     lv_obj_t *card = lv_obj_create(parent);
     lv_obj_set_size(card, w, h);
-    lv_obj_set_style_bg_color(card, UI_COLOR_CARD, 0);
+    lv_obj_set_style_bg_color(card, UI_COLOR_SURFACE, 0);
     lv_obj_set_style_border_color(card, UI_COLOR_BORDER, 0);
     lv_obj_set_style_border_width(card, 1, 0);
-    lv_obj_set_style_radius(card, 10, 0);
-    lv_obj_set_style_pad_all(card, 8, 0);
+    lv_obj_set_style_radius(card, radius, 0);
+    lv_obj_set_style_pad_all(card, 12, 0);
+    lv_obj_set_style_shadow_width(card, 0, 0);
     lv_obj_clear_flag(card, LV_OBJ_FLAG_SCROLLABLE);
     return card;
 }
 
-static lv_obj_t *create_pill(lv_obj_t *parent, lv_color_t bg, const char *text, lv_obj_t **out_lbl) {
+static lv_obj_t *create_dot(lv_obj_t *parent, lv_coord_t size, lv_color_t color) {
+    lv_obj_t *dot = lv_obj_create(parent);
+    lv_obj_set_size(dot, size, size);
+    lv_obj_set_style_radius(dot, LV_RADIUS_CIRCLE, 0);
+    lv_obj_set_style_bg_color(dot, color, 0);
+    lv_obj_set_style_border_width(dot, 0, 0);
+    lv_obj_set_style_pad_all(dot, 0, 0);
+    lv_obj_set_style_shadow_width(dot, 0, 0);
+    lv_obj_clear_flag(dot, LV_OBJ_FLAG_SCROLLABLE);
+    return dot;
+}
+
+static lv_obj_t *create_pill(lv_obj_t *parent,
+                             lv_color_t bg,
+                             lv_color_t border,
+                             lv_color_t fg,
+                             const char *text,
+                             lv_obj_t **out_lbl) {
     lv_obj_t *pill = lv_obj_create(parent);
-    lv_obj_set_size(pill, LV_SIZE_CONTENT, 24);
+    lv_obj_set_size(pill, LV_SIZE_CONTENT, 22);
     lv_obj_set_style_bg_color(pill, bg, 0);
-    lv_obj_set_style_border_width(pill, 0, 0);
-    lv_obj_set_style_radius(pill, 12, 0);
+    lv_obj_set_style_border_color(pill, border, 0);
+    lv_obj_set_style_border_width(pill, 1, 0);
+    lv_obj_set_style_radius(pill, 11, 0);
     lv_obj_set_style_pad_hor(pill, 8, 0);
-    lv_obj_set_style_pad_ver(pill, 2, 0);
+    lv_obj_set_style_pad_ver(pill, 1, 0);
+    lv_obj_set_style_shadow_width(pill, 0, 0);
     lv_obj_clear_flag(pill, LV_OBJ_FLAG_SCROLLABLE);
 
     lv_obj_t *lbl = lv_label_create(pill);
     lv_label_set_text(lbl, text);
-    lv_obj_set_style_text_color(lbl, UI_COLOR_TEXT, 0);
+    lv_obj_set_style_text_color(lbl, fg, 0);
     lv_obj_center(lbl);
     if (out_lbl != NULL) {
         *out_lbl = lbl;
@@ -130,115 +176,161 @@ static lv_obj_t *create_pill(lv_obj_t *parent, lv_color_t bg, const char *text, 
 
 static void build_page_status(display_ui_t *ui) {
     lv_obj_t *tile = ui->tile_status;
-    lv_obj_set_style_pad_all(tile, 8, 0);
+    lv_obj_t *topbar;
+
+    lv_obj_set_style_pad_all(tile, 0, 0);
     lv_obj_clear_flag(tile, LV_OBJ_FLAG_SCROLLABLE);
 
-    /* Top bar: separate Link pill & Engine pill */
-    ui->link_pill = create_pill(tile, UI_COLOR_OFFLINE, "已离线", &ui->link_label);
-    lv_obj_align(ui->link_pill, LV_ALIGN_TOP_LEFT, 0, 0);
+    /* Top bar: Link dot + label (left) | Engine pill (right) */
+    topbar = create_topbar(tile);
 
-    ui->engine_pill = create_pill(tile, UI_COLOR_OFFLINE, "--", &ui->engine_label);
-    lv_obj_align(ui->engine_pill, LV_ALIGN_TOP_RIGHT, 0, 0);
+    ui->link_dot = create_dot(topbar, 7, UI_COLOR_OFFLINE);
+    lv_obj_align(ui->link_dot, LV_ALIGN_LEFT_MID, 0, 0);
 
-    /* Banner line: e.g. "已连接 · 引擎未就绪" */
-    ui->banner_label = lv_label_create(tile);
-    lv_label_set_text(ui->banner_label, "已离线 · 保留末次状态");
-    lv_obj_set_style_text_color(ui->banner_label, UI_COLOR_MUTED, 0);
-    lv_obj_align(ui->banner_label, LV_ALIGN_TOP_MID, 0, 30);
+    ui->link_label = lv_label_create(topbar);
+    lv_label_set_text(ui->link_label, "已离线");
+    lv_obj_set_style_text_color(ui->link_label, UI_COLOR_TEXT, 0);
+    lv_obj_align(ui->link_label, LV_ALIGN_LEFT_MID, 13, 0);
 
-    /* Middle status card */
-    ui->status_card = create_card(tile, 224, 152);
-    lv_obj_align(ui->status_card, LV_ALIGN_TOP_MID, 0, 54);
+    ui->engine_pill = create_pill(topbar,
+                                  UI_COLOR_ELEVATED,
+                                  UI_COLOR_BORDER,
+                                  UI_COLOR_MUTED,
+                                  "--",
+                                  &ui->engine_label);
+    lv_obj_align(ui->engine_pill, LV_ALIGN_RIGHT_MID, 0, 0);
+
+    /* Core telemetry card (216x174) */
+    ui->status_card = create_card(tile, 216, 174, 14);
+    lv_obj_align(ui->status_card, LV_ALIGN_TOP_MID, 0, UI_TOPBAR_H + 10);
+
+    ui->state_dot = create_dot(ui->status_card, 8, UI_COLOR_OFFLINE);
+    lv_obj_align(ui->state_dot, LV_ALIGN_TOP_LEFT, 0, 5);
 
     ui->job_state_label = lv_label_create(ui->status_card);
     lv_label_set_text(ui->job_state_label, "空闲");
     lv_obj_set_style_text_color(ui->job_state_label, UI_COLOR_TEXT, 0);
-    lv_obj_align(ui->job_state_label, LV_ALIGN_TOP_LEFT, 2, 2);
+    lv_obj_align(ui->job_state_label, LV_ALIGN_TOP_LEFT, 14, 0);
 
-    /* Locked job_mode badge */
-    ui->job_mode_pill = create_pill(ui->status_card, UI_COLOR_BLUE, "空闲", &ui->job_mode_label);
-    lv_obj_align(ui->job_mode_pill, LV_ALIGN_TOP_RIGHT, 0, 0);
+    ui->job_mode_pill = create_pill(ui->status_card,
+                                    UI_COLOR_ACCENT_SOFT,
+                                    UI_COLOR_ACCENT,
+                                    UI_COLOR_ACCENT,
+                                    "空闲",
+                                    &ui->job_mode_label);
+    lv_obj_align(ui->job_mode_pill, LV_ALIGN_TOP_RIGHT, 0, -2);
 
-    /* Segment progress bar */
-    lv_obj_t *seg_hdr = lv_label_create(ui->status_card);
-    lv_label_set_text(seg_hdr, UI_LABEL_SEG_PROGRESS);
-    lv_obj_set_style_text_color(seg_hdr, UI_COLOR_MUTED, 0);
-    lv_obj_align(seg_hdr, LV_ALIGN_TOP_LEFT, 2, 36);
+    /* Hero metric row: 36px bold percentage (left) + segment & queue (right) */
+    ui->pct_label = lv_label_create(ui->status_card);
+    lv_label_set_text(ui->pct_label, "0%");
+#if defined(LV_FONT_MONTSERRAT_36) && LV_FONT_MONTSERRAT_36
+    lv_obj_set_style_text_font(ui->pct_label, &lv_font_montserrat_36, 0);
+#endif
+    lv_obj_set_style_text_color(ui->pct_label, UI_COLOR_TEXT, 0);
+    lv_obj_align(ui->pct_label, LV_ALIGN_TOP_LEFT, 0, 40);
 
     ui->segment_label = lv_label_create(ui->status_card);
     lv_label_set_text(ui->segment_label, "0/0");
     lv_obj_set_style_text_color(ui->segment_label, UI_COLOR_TEXT, 0);
-    lv_obj_align(ui->segment_label, LV_ALIGN_TOP_RIGHT, -2, 36);
+    lv_obj_align(ui->segment_label, LV_ALIGN_TOP_RIGHT, 0, 42);
 
-    ui->progress_bar = lv_bar_create(ui->status_card);
-    lv_obj_set_size(ui->progress_bar, 204, 14);
-    lv_bar_set_range(ui->progress_bar, 0, 100);
-    lv_bar_set_value(ui->progress_bar, 0, LV_ANIM_OFF);
-    lv_obj_set_style_bg_color(ui->progress_bar, UI_COLOR_BORDER, LV_PART_MAIN);
-    lv_obj_set_style_bg_color(ui->progress_bar, UI_COLOR_BLUE, LV_PART_INDICATOR);
-    lv_obj_set_style_radius(ui->progress_bar, 7, LV_PART_MAIN);
-    lv_obj_set_style_radius(ui->progress_bar, 7, LV_PART_INDICATOR);
-    lv_obj_align(ui->progress_bar, LV_ALIGN_TOP_MID, 0, 62);
-
-    ui->pct_label = lv_label_create(ui->status_card);
-    lv_label_set_text(ui->pct_label, "0%");
-    lv_obj_set_style_text_color(ui->pct_label, UI_COLOR_MUTED, 0);
-    lv_obj_align(ui->pct_label, LV_ALIGN_TOP_RIGHT, -2, 82);
-
-    /* Queue & estimated speed */
     ui->queue_label = lv_label_create(ui->status_card);
     lv_label_set_text(ui->queue_label, "排队 0");
     lv_obj_set_style_text_color(ui->queue_label, UI_COLOR_MUTED, 0);
-    lv_obj_align(ui->queue_label, LV_ALIGN_BOTTOM_LEFT, 2, -2);
+    lv_obj_align(ui->queue_label, LV_ALIGN_TOP_RIGHT, 0, 64);
+
+    /* Thick rounded progress bar */
+    ui->progress_bar = lv_bar_create(ui->status_card);
+    lv_obj_set_size(ui->progress_bar, 192, 10);
+    lv_bar_set_range(ui->progress_bar, 0, 100);
+    lv_bar_set_value(ui->progress_bar, 0, LV_ANIM_OFF);
+    lv_obj_set_style_bg_color(ui->progress_bar, UI_COLOR_ELEVATED, LV_PART_MAIN);
+    lv_obj_set_style_bg_color(ui->progress_bar, UI_COLOR_ACCENT, LV_PART_INDICATOR);
+    lv_obj_set_style_radius(ui->progress_bar, 5, LV_PART_MAIN);
+    lv_obj_set_style_radius(ui->progress_bar, 5, LV_PART_INDICATOR);
+    lv_obj_align(ui->progress_bar, LV_ALIGN_TOP_MID, 0, 96);
+
+    /* Bottom speed row */
+    lv_obj_t *speed_key = lv_label_create(ui->status_card);
+    lv_label_set_text(speed_key, UI_LABEL_SEG_PROGRESS);
+    lv_obj_set_style_text_color(speed_key, UI_COLOR_MUTED, 0);
+    lv_obj_align(speed_key, LV_ALIGN_BOTTOM_LEFT, 0, 0);
 
     ui->speed_label = lv_label_create(ui->status_card);
     lv_label_set_text(ui->speed_label, "≈ 0.0 tok/s");
     lv_obj_set_style_text_color(ui->speed_label, UI_COLOR_GREEN, 0);
-    lv_obj_align(ui->speed_label, LV_ALIGN_BOTTOM_RIGHT, -2, -2);
+    lv_obj_align(ui->speed_label, LV_ALIGN_BOTTOM_RIGHT, 0, 0);
 
-    /* Bottom control buttons: Pause/Resume + Cancel */
+    /* Bottom dual tactile control buttons (103x44 each, soft tint + 1px accent border) */
     ui->btn_pause_resume = lv_btn_create(tile);
-    lv_obj_set_size(ui->btn_pause_resume, 108, 42);
-    lv_obj_align(ui->btn_pause_resume, LV_ALIGN_BOTTOM_LEFT, 0, -2);
-    lv_obj_set_style_bg_color(ui->btn_pause_resume, UI_COLOR_BLUE, 0);
-    lv_obj_set_style_bg_color(ui->btn_pause_resume, UI_COLOR_OFFLINE, LV_STATE_DISABLED);
-    lv_obj_set_style_radius(ui->btn_pause_resume, 8, 0);
+    lv_obj_set_size(ui->btn_pause_resume, 103, 44);
+    lv_obj_align(ui->btn_pause_resume, LV_ALIGN_BOTTOM_LEFT, 12, -10);
+    lv_obj_set_style_bg_color(ui->btn_pause_resume, UI_COLOR_ACCENT_SOFT, 0);
+    lv_obj_set_style_border_color(ui->btn_pause_resume, UI_COLOR_ACCENT, 0);
+    lv_obj_set_style_border_width(ui->btn_pause_resume, 1, 0);
+    lv_obj_set_style_bg_color(ui->btn_pause_resume, UI_COLOR_ELEVATED, LV_STATE_DISABLED);
+    lv_obj_set_style_border_color(ui->btn_pause_resume, UI_COLOR_BORDER, LV_STATE_DISABLED);
+    lv_obj_set_style_radius(ui->btn_pause_resume, 12, 0);
+    lv_obj_set_style_shadow_width(ui->btn_pause_resume, 0, 0);
     lv_obj_add_event_cb(ui->btn_pause_resume, on_pause_resume_clicked, LV_EVENT_CLICKED, ui);
 
     ui->btn_pause_resume_label = lv_label_create(ui->btn_pause_resume);
     lv_label_set_text(ui->btn_pause_resume_label, "暂停");
+    lv_obj_set_style_text_color(ui->btn_pause_resume_label, UI_COLOR_ACCENT, 0);
     lv_obj_center(ui->btn_pause_resume_label);
 
     ui->btn_cancel = lv_btn_create(tile);
-    lv_obj_set_size(ui->btn_cancel, 108, 42);
-    lv_obj_align(ui->btn_cancel, LV_ALIGN_BOTTOM_RIGHT, 0, -2);
-    lv_obj_set_style_bg_color(ui->btn_cancel, UI_COLOR_RED, 0);
-    lv_obj_set_style_bg_color(ui->btn_cancel, UI_COLOR_OFFLINE, LV_STATE_DISABLED);
-    lv_obj_set_style_radius(ui->btn_cancel, 8, 0);
+    lv_obj_set_size(ui->btn_cancel, 103, 44);
+    lv_obj_align(ui->btn_cancel, LV_ALIGN_BOTTOM_RIGHT, -12, -10);
+    lv_obj_set_style_bg_color(ui->btn_cancel, UI_COLOR_RED_SOFT, 0);
+    lv_obj_set_style_border_color(ui->btn_cancel, UI_COLOR_RED, 0);
+    lv_obj_set_style_border_width(ui->btn_cancel, 1, 0);
+    lv_obj_set_style_bg_color(ui->btn_cancel, UI_COLOR_ELEVATED, LV_STATE_DISABLED);
+    lv_obj_set_style_border_color(ui->btn_cancel, UI_COLOR_BORDER, LV_STATE_DISABLED);
+    lv_obj_set_style_radius(ui->btn_cancel, 12, 0);
+    lv_obj_set_style_shadow_width(ui->btn_cancel, 0, 0);
     lv_obj_add_event_cb(ui->btn_cancel, on_cancel_clicked, LV_EVENT_CLICKED, ui);
 
-    lv_obj_t *cancel_lbl = lv_label_create(ui->btn_cancel);
-    lv_label_set_text(cancel_lbl, "取消");
-    lv_obj_center(cancel_lbl);
+    ui->btn_cancel_label = lv_label_create(ui->btn_cancel);
+    lv_label_set_text(ui->btn_cancel_label, "取消");
+    lv_obj_set_style_text_color(ui->btn_cancel_label, UI_COLOR_RED, 0);
+    lv_obj_center(ui->btn_cancel_label);
 }
 
 static lv_obj_t *create_metric_tile(lv_obj_t *parent,
                                     const char *title,
+                                    lv_color_t accent_bar_color,
                                     lv_coord_t x,
                                     lv_coord_t y,
+                                    bool use_large_ascii_font,
                                     lv_obj_t **out_val) {
-    lv_obj_t *card = create_card(parent, 108, 96);
+    lv_obj_t *card = create_card(parent, 103, 102, 14);
     lv_obj_set_pos(card, x, y);
+    lv_obj_set_style_pad_all(card, 10, 0);
+
+    lv_obj_t *bar = lv_obj_create(card);
+    lv_obj_set_size(bar, 3, 12);
+    lv_obj_set_style_radius(bar, 2, 0);
+    lv_obj_set_style_bg_color(bar, accent_bar_color, 0);
+    lv_obj_set_style_border_width(bar, 0, 0);
+    lv_obj_set_style_pad_all(bar, 0, 0);
+    lv_obj_set_style_shadow_width(bar, 0, 0);
+    lv_obj_align(bar, LV_ALIGN_TOP_LEFT, 0, 3);
 
     lv_obj_t *k = lv_label_create(card);
     lv_label_set_text(k, title);
     lv_obj_set_style_text_color(k, UI_COLOR_MUTED, 0);
-    lv_obj_align(k, LV_ALIGN_TOP_LEFT, 2, 4);
+    lv_obj_align(k, LV_ALIGN_TOP_LEFT, 9, 0);
 
     lv_obj_t *v = lv_label_create(card);
     lv_label_set_text(v, "--");
     lv_obj_set_style_text_color(v, UI_COLOR_TEXT, 0);
-    lv_obj_align(v, LV_ALIGN_BOTTOM_LEFT, 2, -8);
+    if (use_large_ascii_font) {
+#if defined(LV_FONT_MONTSERRAT_22) && LV_FONT_MONTSERRAT_22
+        lv_obj_set_style_text_font(v, &lv_font_montserrat_22, 0);
+#endif
+    }
+    lv_obj_align(v, LV_ALIGN_BOTTOM_LEFT, 0, -4);
 
     *out_val = v;
     return card;
@@ -246,26 +338,29 @@ static lv_obj_t *create_metric_tile(lv_obj_t *parent,
 
 static void build_page_stats(display_ui_t *ui) {
     lv_obj_t *tile = ui->tile_stats;
-    lv_obj_set_style_pad_all(tile, 8, 0);
+    lv_obj_t *topbar;
+
+    lv_obj_set_style_pad_all(tile, 0, 0);
     lv_obj_clear_flag(tile, LV_OBJ_FLAG_SCROLLABLE);
 
-    lv_obj_t *title = lv_label_create(tile);
+    topbar = create_topbar(tile);
+    lv_obj_t *title = lv_label_create(topbar);
     lv_label_set_text(title, UI_LABEL_TITLE_STATS);
     lv_obj_set_style_text_color(title, UI_COLOR_TEXT, 0);
-    lv_obj_align(title, LV_ALIGN_TOP_LEFT, 2, 4);
+    lv_obj_align(title, LV_ALIGN_LEFT_MID, 0, 0);
 
     ui->stats_container = lv_obj_create(tile);
-    lv_obj_set_size(ui->stats_container, 224, 210);
-    lv_obj_align(ui->stats_container, LV_ALIGN_TOP_MID, 0, 34);
+    lv_obj_set_size(ui->stats_container, 216, 214);
+    lv_obj_align(ui->stats_container, LV_ALIGN_TOP_MID, 0, UI_TOPBAR_H + 12);
     lv_obj_set_style_bg_opa(ui->stats_container, LV_OPA_TRANSP, 0);
     lv_obj_set_style_border_width(ui->stats_container, 0, 0);
     lv_obj_set_style_pad_all(ui->stats_container, 0, 0);
     lv_obj_clear_flag(ui->stats_container, LV_OBJ_FLAG_SCROLLABLE);
 
-    create_metric_tile(ui->stats_container, UI_LABEL_STAT_JOBS,      0,   0, &ui->val_total_jobs);
-    create_metric_tile(ui->stats_container, UI_LABEL_STAT_CHARS,   116,   0, &ui->val_total_chars);
-    create_metric_tile(ui->stats_container, UI_LABEL_STAT_AVG_SPEED, 0, 106, &ui->val_avg_speed);
-    create_metric_tile(ui->stats_container, UI_LABEL_STAT_LAST_DUR, 116, 106, &ui->val_last_duration);
+    create_metric_tile(ui->stats_container, UI_LABEL_STAT_JOBS,      UI_COLOR_ACCENT, 0,   0,   false, &ui->val_total_jobs);
+    create_metric_tile(ui->stats_container, UI_LABEL_STAT_CHARS,     UI_COLOR_GREEN,  113, 0,   false, &ui->val_total_chars);
+    create_metric_tile(ui->stats_container, UI_LABEL_STAT_AVG_SPEED, UI_COLOR_AMBER,  0,   112, false, &ui->val_avg_speed);
+    create_metric_tile(ui->stats_container, UI_LABEL_STAT_LAST_DUR,  UI_COLOR_ACCENT, 113, 112, true,  &ui->val_last_duration);
 }
 
 static void build_page_settings(display_ui_t *ui) {
@@ -275,25 +370,27 @@ static void build_page_settings(display_ui_t *ui) {
         UI_LABEL_MODE_DEEP
     };
     lv_obj_t *tile = ui->tile_settings;
+    lv_obj_t *topbar;
     uint8_t i;
 
-    lv_obj_set_style_pad_all(tile, 8, 0);
+    lv_obj_set_style_pad_all(tile, 0, 0);
     lv_obj_clear_flag(tile, LV_OBJ_FLAG_SCROLLABLE);
 
-    lv_obj_t *hdr = lv_label_create(tile);
+    topbar = create_topbar(tile);
+    lv_obj_t *hdr = lv_label_create(topbar);
     lv_label_set_text(hdr, UI_LABEL_SECTION_MODE);
     lv_obj_set_style_text_color(hdr, UI_COLOR_TEXT, 0);
-    lv_obj_align(hdr, LV_ALIGN_TOP_LEFT, 2, 2);
+    lv_obj_align(hdr, LV_ALIGN_LEFT_MID, 0, 0);
 
-    ui->mode_hint_label = lv_label_create(tile);
+    ui->mode_hint_label = lv_label_create(topbar);
     lv_label_set_text(ui->mode_hint_label, "");
     lv_obj_set_style_text_color(ui->mode_hint_label, UI_COLOR_GREEN, 0);
-    lv_obj_align(ui->mode_hint_label, LV_ALIGN_TOP_RIGHT, -2, 2);
+    lv_obj_align(ui->mode_hint_label, LV_ALIGN_RIGHT_MID, 0, 0);
     lv_obj_add_flag(ui->mode_hint_label, LV_OBJ_FLAG_HIDDEN);
 
     ui->settings_container = lv_obj_create(tile);
-    lv_obj_set_size(ui->settings_container, 224, 232);
-    lv_obj_align(ui->settings_container, LV_ALIGN_TOP_MID, 0, 28);
+    lv_obj_set_size(ui->settings_container, 216, 220);
+    lv_obj_align(ui->settings_container, LV_ALIGN_TOP_MID, 0, UI_TOPBAR_H + 10);
     lv_obj_set_style_bg_opa(ui->settings_container, LV_OPA_TRANSP, 0);
     lv_obj_set_style_border_width(ui->settings_container, 0, 0);
     lv_obj_set_style_pad_all(ui->settings_container, 0, 0);
@@ -301,43 +398,62 @@ static void build_page_settings(display_ui_t *ui) {
 
     for (i = 0u; i < 3u; i++) {
         lv_obj_t *btn = lv_btn_create(ui->settings_container);
-        lv_obj_set_size(btn, 224, 38);
-        lv_obj_set_pos(btn, 0, (lv_coord_t)(i * 44));
-        lv_obj_set_style_bg_color(btn, UI_COLOR_CARD, 0);
+        lv_obj_set_size(btn, 216, 40);
+        lv_obj_set_pos(btn, 0, (lv_coord_t)(i * 48));
+        lv_obj_set_style_bg_color(btn, UI_COLOR_SURFACE, 0);
         lv_obj_set_style_border_color(btn, UI_COLOR_BORDER, 0);
         lv_obj_set_style_border_width(btn, 1, 0);
-        lv_obj_set_style_radius(btn, 8, 0);
+        lv_obj_set_style_radius(btn, 10, 0);
+        lv_obj_set_style_pad_hor(btn, 12, 0);
+        lv_obj_set_style_shadow_width(btn, 0, 0);
         lv_obj_add_event_cb(btn, on_mode_btn_clicked, LV_EVENT_CLICKED, ui);
 
         lv_obj_t *lbl = lv_label_create(btn);
         lv_label_set_text(lbl, k_mode_names[i]);
-        lv_obj_center(lbl);
+        lv_obj_set_style_text_color(lbl, UI_COLOR_TEXT, 0);
+        lv_obj_align(lbl, LV_ALIGN_LEFT_MID, 0, 0);
+
+        lv_obj_t *radio = lv_obj_create(btn);
+        lv_obj_set_size(radio, 12, 12);
+        lv_obj_set_style_radius(radio, LV_RADIUS_CIRCLE, 0);
+        lv_obj_set_style_bg_opa(radio, LV_OPA_TRANSP, 0);
+        lv_obj_set_style_border_color(radio, UI_COLOR_DIM, 0);
+        lv_obj_set_style_border_width(radio, 2, 0);
+        lv_obj_set_style_pad_all(radio, 0, 0);
+        lv_obj_set_style_shadow_width(radio, 0, 0);
+        lv_obj_clear_flag(radio, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_align(radio, LV_ALIGN_RIGHT_MID, 0, 0);
+
         ui->mode_btns[i] = btn;
+        ui->mode_labels[i] = lbl;
+        ui->mode_radios[i] = radio;
     }
 
-    /* Connection info card */
-    lv_obj_t *info_card = create_card(ui->settings_container, 224, 86);
-    lv_obj_set_pos(info_card, 0, 140);
+    /* Compact connection info card */
+    lv_obj_t *info_card = create_card(ui->settings_container, 216, 72, 12);
+    lv_obj_set_pos(info_card, 0, 148);
+    lv_obj_set_style_pad_hor(info_card, 12, 0);
+    lv_obj_set_style_pad_ver(info_card, 10, 0);
 
     lv_obj_t *k_tr = lv_label_create(info_card);
     lv_label_set_text(k_tr, UI_LABEL_TRANSPORT_KEY);
     lv_obj_set_style_text_color(k_tr, UI_COLOR_MUTED, 0);
-    lv_obj_align(k_tr, LV_ALIGN_TOP_LEFT, 2, 4);
+    lv_obj_align(k_tr, LV_ALIGN_TOP_LEFT, 0, 2);
 
     ui->val_transport = lv_label_create(info_card);
     lv_label_set_text(ui->val_transport, "USB串口");
     lv_obj_set_style_text_color(ui->val_transport, UI_COLOR_TEXT, 0);
-    lv_obj_align(ui->val_transport, LV_ALIGN_TOP_RIGHT, -2, 4);
+    lv_obj_align(ui->val_transport, LV_ALIGN_TOP_RIGHT, 0, 2);
 
     lv_obj_t *k_ip = lv_label_create(info_card);
     lv_label_set_text(k_ip, UI_LABEL_NODE_IP_KEY);
     lv_obj_set_style_text_color(k_ip, UI_COLOR_MUTED, 0);
-    lv_obj_align(k_ip, LV_ALIGN_BOTTOM_LEFT, 2, -4);
+    lv_obj_align(k_ip, LV_ALIGN_BOTTOM_LEFT, 0, -2);
 
     ui->val_node_ip = lv_label_create(info_card);
     lv_label_set_text(ui->val_node_ip, "--");
-    lv_obj_set_style_text_color(ui->val_node_ip, UI_COLOR_TEXT, 0);
-    lv_obj_align(ui->val_node_ip, LV_ALIGN_BOTTOM_RIGHT, -2, -4);
+    lv_obj_set_style_text_color(ui->val_node_ip, UI_COLOR_ACCENT, 0);
+    lv_obj_align(ui->val_node_ip, LV_ALIGN_BOTTOM_RIGHT, 0, -2);
 }
 
 static void build_nav_bar(display_ui_t *ui, lv_obj_t *scr) {
@@ -356,21 +472,38 @@ static void build_nav_bar(display_ui_t *ui, lv_obj_t *scr) {
     lv_obj_set_style_border_side(nav, LV_BORDER_SIDE_TOP, 0);
     lv_obj_set_style_border_width(nav, 1, 0);
     lv_obj_set_style_radius(nav, 0, 0);
-    lv_obj_set_style_pad_all(nav, 4, 0);
+    lv_obj_set_style_pad_all(nav, 0, 0);
+    lv_obj_set_style_shadow_width(nav, 0, 0);
     lv_obj_clear_flag(nav, LV_OBJ_FLAG_SCROLLABLE);
 
     for (i = 0u; i < 3u; i++) {
         lv_obj_t *btn = lv_btn_create(nav);
-        lv_obj_set_size(btn, 74, 34);
-        lv_obj_set_pos(btn, (lv_coord_t)(i * 78), 0);
-        lv_obj_set_style_radius(btn, 6, 0);
+        lv_obj_set_size(btn, 80, UI_NAV_H - 1);
+        lv_obj_set_pos(btn, (lv_coord_t)(i * 80), 0);
+        lv_obj_set_style_bg_opa(btn, LV_OPA_TRANSP, 0);
+        lv_obj_set_style_border_width(btn, 0, 0);
+        lv_obj_set_style_radius(btn, 0, 0);
+        lv_obj_set_style_pad_all(btn, 0, 0);
         lv_obj_set_style_shadow_width(btn, 0, 0);
         lv_obj_add_event_cb(btn, on_nav_btn_clicked, LV_EVENT_CLICKED, ui);
 
+        lv_obj_t *ind = lv_obj_create(btn);
+        lv_obj_set_size(ind, 32, 3);
+        lv_obj_set_style_radius(ind, 2, 0);
+        lv_obj_set_style_bg_color(ind, UI_COLOR_ACCENT, 0);
+        lv_obj_set_style_border_width(ind, 0, 0);
+        lv_obj_set_style_pad_all(ind, 0, 0);
+        lv_obj_set_style_shadow_width(ind, 0, 0);
+        lv_obj_clear_flag(ind, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_align(ind, LV_ALIGN_TOP_MID, 0, 0);
+
         lv_obj_t *lbl = lv_label_create(btn);
         lv_label_set_text(lbl, k_nav_names[i]);
-        lv_obj_center(lbl);
+        lv_obj_align(lbl, LV_ALIGN_CENTER, 0, 2);
+
         ui->nav_btns[i] = btn;
+        ui->nav_labels[i] = lbl;
+        ui->nav_indicators[i] = ind;
     }
 
     update_nav_highlight(ui, 0u);
@@ -428,6 +561,7 @@ void display_ui_apply_state(display_ui_t *ui, const display_state_t *state) {
     char pct_buf[8];
     lv_opa_t content_opa;
     uint8_t i;
+    bool is_active_job;
 
     if (ui == NULL || state == NULL) {
         return;
@@ -436,48 +570,84 @@ void display_ui_apply_state(display_ui_t *ui, const display_state_t *state) {
     display_ui_build_viewmodel(state, &vm);
     ui->cur_pause_action = vm.pause_resume_action;
     content_opa = vm.offline_dimmed ? LV_OPA_50 : LV_OPA_COVER;
+    is_active_job = (vm.job_state == DISPLAY_JOB_RUNNING ||
+                     vm.job_state == DISPLAY_JOB_PAUSING ||
+                     vm.job_state == DISPLAY_JOB_PAUSED ||
+                     vm.job_state == DISPLAY_JOB_QUEUED);
 
-    /* Page 1: Link & engine status pills */
+    /* Page 1: Top bar link dot & engine pill */
     lv_label_set_text(ui->link_label, vm.link_text);
-    lv_obj_set_style_bg_color(ui->link_pill,
+    lv_obj_set_style_bg_color(ui->link_dot,
                               vm.link_online ? UI_COLOR_GREEN : UI_COLOR_OFFLINE, 0);
 
     lv_label_set_text(ui->engine_label, vm.engine_text);
     if (!vm.link_online) {
-        lv_obj_set_style_bg_color(ui->engine_pill, UI_COLOR_OFFLINE, 0);
+        lv_obj_set_style_bg_color(ui->engine_pill, UI_COLOR_ELEVATED, 0);
+        lv_obj_set_style_border_color(ui->engine_pill, UI_COLOR_BORDER, 0);
+        lv_obj_set_style_text_color(ui->engine_label, UI_COLOR_MUTED, 0);
     } else if (vm.engine_state == DISPLAY_ENGINE_READY) {
-        lv_obj_set_style_bg_color(ui->engine_pill, UI_COLOR_GREEN, 0);
+        lv_obj_set_style_bg_color(ui->engine_pill, UI_COLOR_GREEN_SOFT, 0);
+        lv_obj_set_style_border_color(ui->engine_pill, UI_COLOR_GREEN, 0);
+        lv_obj_set_style_text_color(ui->engine_label, UI_COLOR_GREEN, 0);
     } else if (vm.engine_state == DISPLAY_ENGINE_LOADING) {
-        lv_obj_set_style_bg_color(ui->engine_pill, UI_COLOR_AMBER, 0);
+        lv_obj_set_style_bg_color(ui->engine_pill, UI_COLOR_AMBER_SOFT, 0);
+        lv_obj_set_style_border_color(ui->engine_pill, UI_COLOR_AMBER, 0);
+        lv_obj_set_style_text_color(ui->engine_label, UI_COLOR_AMBER, 0);
     } else if (vm.engine_state == DISPLAY_ENGINE_ERROR) {
-        lv_obj_set_style_bg_color(ui->engine_pill, UI_COLOR_RED, 0);
+        lv_obj_set_style_bg_color(ui->engine_pill, UI_COLOR_RED_SOFT, 0);
+        lv_obj_set_style_border_color(ui->engine_pill, UI_COLOR_RED, 0);
+        lv_obj_set_style_text_color(ui->engine_label, UI_COLOR_RED, 0);
     } else {
-        lv_obj_set_style_bg_color(ui->engine_pill, UI_COLOR_OFFLINE, 0);
+        lv_obj_set_style_bg_color(ui->engine_pill, UI_COLOR_ELEVATED, 0);
+        lv_obj_set_style_border_color(ui->engine_pill, UI_COLOR_BORDER, 0);
+        lv_obj_set_style_text_color(ui->engine_label, UI_COLOR_MUTED, 0);
     }
 
-    lv_label_set_text(ui->banner_label, vm.status_banner_text);
-    if (vm.link_online && !vm.engine_ready) {
-        lv_obj_set_style_text_color(ui->banner_label, UI_COLOR_AMBER, 0);
-    } else if (vm.link_online) {
-        lv_obj_set_style_text_color(ui->banner_label, UI_COLOR_GREEN, 0);
-    } else {
-        lv_obj_set_style_text_color(ui->banner_label, UI_COLOR_MUTED, 0);
-    }
-
-    /* Page 1: Task card (dimmed when offline while preserving last known values) */
+    /* Page 1: Core telemetry card */
     lv_obj_set_style_opa(ui->status_card, content_opa, 0);
     lv_label_set_text(ui->job_state_label, vm.job_state_text);
+    if (vm.job_state == DISPLAY_JOB_RUNNING) {
+        lv_obj_set_style_bg_color(ui->state_dot, UI_COLOR_ACCENT, 0);
+        lv_obj_set_style_text_color(ui->pct_label, UI_COLOR_TEXT, 0);
+    } else if (vm.job_state == DISPLAY_JOB_PAUSED || vm.job_state == DISPLAY_JOB_PAUSING) {
+        lv_obj_set_style_bg_color(ui->state_dot, UI_COLOR_AMBER, 0);
+        lv_obj_set_style_text_color(ui->pct_label, UI_COLOR_AMBER, 0);
+    } else if (vm.job_state == DISPLAY_JOB_FAILED || vm.job_state == DISPLAY_JOB_CANCELLED) {
+        lv_obj_set_style_bg_color(ui->state_dot, UI_COLOR_RED, 0);
+        lv_obj_set_style_text_color(ui->pct_label, UI_COLOR_RED, 0);
+    } else if (vm.job_state == DISPLAY_JOB_COMPLETED) {
+        lv_obj_set_style_bg_color(ui->state_dot, UI_COLOR_GREEN, 0);
+        lv_obj_set_style_text_color(ui->pct_label, UI_COLOR_GREEN, 0);
+    } else {
+        lv_obj_set_style_bg_color(ui->state_dot, UI_COLOR_OFFLINE, 0);
+        lv_obj_set_style_text_color(ui->pct_label, UI_COLOR_DIM, 0);
+    }
+
     lv_label_set_text(ui->job_mode_label, vm.job_mode_badge);
+    lv_obj_set_style_bg_color(ui->job_mode_pill,
+                              is_active_job ? UI_COLOR_ACCENT_SOFT : UI_COLOR_ELEVATED, 0);
+    lv_obj_set_style_border_color(ui->job_mode_pill,
+                                  is_active_job ? UI_COLOR_ACCENT : UI_COLOR_BORDER, 0);
+    lv_obj_set_style_text_color(ui->job_mode_label,
+                                is_active_job ? UI_COLOR_ACCENT : UI_COLOR_MUTED, 0);
+
     lv_bar_set_value(ui->progress_bar, vm.progress_pct, LV_ANIM_OFF);
     lv_label_set_text(ui->segment_label, vm.segment_text);
     snprintf(pct_buf, sizeof(pct_buf), "%u%%", (unsigned int)vm.progress_pct);
     lv_label_set_text(ui->pct_label, pct_buf);
     lv_label_set_text(ui->queue_label, vm.queue_text);
     lv_label_set_text(ui->speed_label, vm.speed_text);
+    lv_obj_set_style_text_color(ui->speed_label,
+                                is_active_job ? UI_COLOR_GREEN : UI_COLOR_DIM, 0);
 
     lv_label_set_text(ui->btn_pause_resume_label, vm.pause_resume_text);
     set_btn_enabled(ui->btn_pause_resume, vm.pause_resume_enabled);
+    lv_obj_set_style_text_color(ui->btn_pause_resume_label,
+                                vm.pause_resume_enabled ? UI_COLOR_ACCENT : UI_COLOR_DIM, 0);
+
     set_btn_enabled(ui->btn_cancel, vm.cancel_enabled);
+    lv_obj_set_style_text_color(ui->btn_cancel_label,
+                                vm.cancel_enabled ? UI_COLOR_RED : UI_COLOR_DIM, 0);
 
     /* Page 2: History stats */
     lv_obj_set_style_opa(ui->stats_container, content_opa, 0);
@@ -493,9 +663,17 @@ void display_ui_apply_state(display_ui_t *ui, const display_state_t *state) {
         bool selected = (vm.selected_mode == btn_mode);
         set_btn_enabled(ui->mode_btns[i], vm.mode_buttons_enabled);
         lv_obj_set_style_bg_color(ui->mode_btns[i],
-                                  selected ? UI_COLOR_BLUE : UI_COLOR_CARD, 0);
+                                  selected ? UI_COLOR_ACCENT_SOFT : UI_COLOR_SURFACE, 0);
         lv_obj_set_style_border_color(ui->mode_btns[i],
-                                      selected ? UI_COLOR_BLUE : UI_COLOR_BORDER, 0);
+                                      selected ? UI_COLOR_ACCENT : UI_COLOR_BORDER, 0);
+        lv_obj_set_style_border_width(ui->mode_btns[i], selected ? 2 : 1, 0);
+        lv_obj_set_style_text_color(ui->mode_labels[i],
+                                    selected ? UI_COLOR_ACCENT : UI_COLOR_TEXT, 0);
+        lv_obj_set_style_bg_opa(ui->mode_radios[i],
+                                selected ? LV_OPA_COVER : LV_OPA_TRANSP, 0);
+        lv_obj_set_style_bg_color(ui->mode_radios[i], UI_COLOR_ACCENT, 0);
+        lv_obj_set_style_border_color(ui->mode_radios[i],
+                                      selected ? UI_COLOR_ACCENT : UI_COLOR_DIM, 0);
     }
 
     if (vm.mode_hint_visible) {

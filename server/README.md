@@ -5,7 +5,7 @@
 - 提供符合 `protocol/workbench-api-v1.md` 的 HTTP / WebSocket 接口，并直接静态托管 `web/` 工作台（板端零 Node 构建依赖）；
 - `app/segmenter.py`：中文文本分片（自然段 → 句末标点 → 安全长度，保留原分隔符）、单任务 FIFO 队列与结构保真拼装；
 - `app/budget.py`：`ContextBudgetManager` 上下文预算管理器（有效窗口 `min(n_ctx, quality_window_tokens)`、预算公式 `T_request + T_output + T_margin <= T_context`、提交切分与执行前精确复核/分片子请求、以及默认关闭的可选上文锚点与重复前缀剔除）；
-- `app/inference/`：统一推理引擎抽象层，提供面向本地 `llama-server` 的 `LlamaServerAdapter`（含 3 档改写模式预设与防思考参数、适配器边界直接丢弃 `reasoning_content`、每请求独立流式状态机 `ThinkingFilter`、`/props` 与 `/apply-template`+`/tokenize` 精确预算及 `timings`/`usage`/降级 `/tokenize` 计数、取消即时关闭 `httpx` 流式连接）与用于测试的 `FakeInferenceEngine`，预留二期 RKLLM 适配器；
+- `app/inference/`：统一推理引擎抽象层，提供面向本地 `llama-server` 的 `LlamaServerAdapter`、面向 RK3576 NPU 的 `RKLLMServerAdapter` + `rkllm_server.py`（封装 Rockchip `librkllmrt.so v1.3.1` 流式 SSE、`enable_thinking=False` 与 `rkllm_abort` 实时中断，支持通过 `AIGC_ENGINE=llamacpp|rkllm` 切换）以及用于测试的 `FakeInferenceEngine`；
 - `app/transport/`：与物理介质解耦的显示终端传输层与双向 JSON-Lines 协议（`base.py` 传输抽象与内存环回通道、`jsonl_protocol.py` 1024 B 行缓冲帧过滤与 ≤ 512 B 紧凑编解码、`serial_transport.py` `115200 8N1` 无复位 USB 串口与被动 `ping` 自动发现、`display_link.py` 2 s 心跳 / 6 s 离线判定 / 重连全量快照 / 250 ms 流式节流与 `cmd`/`ack` 仲裁闭环；预留 Wi-Fi 扩展点）；
 - `app/db.py`：SQLite 持久化（WAL、`busy_timeout=5000ms`、`foreign_keys=ON`、`PRAGMA user_version=1` 迁移、原子幂等分片提交事务与被动检查点）；
 - `app/ws.py`：`EventHub`（每次启动生成 `boot_id`、内存单调 `seq`、临界区快照注册与事件广播）；
@@ -23,15 +23,20 @@
 | `check_rk3576_env.sh` | 打印 `lscpu -e` 并提取 Cortex-A72 核编号与建议 `--cpu-range`；检查 `lsusb`、`/dev/serial/by-id/`、`/dev/ttyESP32`、`dialout` 组与依赖工具；提醒回填 ADR-0004 |
 | `download_model.sh` | 从国内 `hf-mirror.com` 镜像断点续传下载 `qwen3-merged-aigc_zhv3-Q4_K_M.gguf` 至 `MODEL_DIR`（默认 `server/models/`），执行 > 900 MiB 体积校验与可选 `MODEL_SHA256` 校验（支持 `--dry-run`） |
 | `start_llama_server.sh` | 强制 `--host 127.0.0.1`（默认端口 `8181`）、`-c 2048`、`--reasoning off --reasoning-format none`、`-t 4`，支持通过 `A72_CPU_RANGE` / `A72_CPU_MASK` 绑定 Cortex-A72 大核（支持 `--dry-run`） |
-| `start_server.sh` | 强制 `uvicorn app.main:app --workers 1` 启动编排服务，自动衔接 `http://127.0.0.1:8181`、`web/` 静态目录与 `/dev/ttyESP32`（不存在时降级为 `auto` 被动发现；设 `disabled` 可关闭串口；支持 `--dry-run`） |
+| `start_rkllm_server.sh` | 启动 RK3576 NPU 本地守护 `app.inference.rkllm_server`（强制 `--host 127.0.0.1`、默认端口 `8182`、加载 `librkllmrt.so` 与 `.rkllm` 模型，支持 `--dry-run`） |
+| `start_server.sh` | 强制 `uvicorn app.main:app --workers 1` 启动编排服务，支持 `AIGC_ENGINE=llamacpp|rkllm` 切换后端，开机自动等待局域网 IP 就绪并衔接 `web/` 静态目录与 `/dev/ttyESP32`（支持 `--dry-run`） |
+| `install_systemd_services.sh` | 一键安装并启用 `scripts/systemd/aigc-rkllm.service` 与 `aigc-server.service`（开机自动锁定 NPU `performance` 满频、按依赖拉起双服务与故障自动重启；支持 `--dry-run`） |
 | `99-aigcwriter-esp32.rules.template` | 创建 `/dev/ttyESP32`（`MODE="0660", GROUP="dialout"`）的 `udev` 规则模板；使用 `REPLACE_WITH_LSUSB_VENDOR_ID` / `REPLACE_WITH_LSUSB_PRODUCT_ID` 显式占位符，不硬编码未经实机验证的 VID/PID |
 
 ## 关键环境变量（对齐 `app/config.py`）
 
 | 环境变量 | `AppConfig` 默认值 | 说明 |
 | --- | --- | --- |
+| `AIGC_ENGINE` | `llamacpp` | 推理后端类型：`llamacpp`（纯 CPU）或 `rkllm`（RK3576 NPU） |
 | `AIGC_LLAMA_BASE_URL` | `http://127.0.0.1:8181` | 本地 `llama-server` 地址（与 `start_llama_server.sh` / `start_server.sh` 默认端口一致） |
-| `AIGC_LLAMA_MODEL_NAME` | `qwen3-merged-aigc_zhv3-Q4_K_M.gguf` | 传给推理引擎的模型标识 |
+| `AIGC_LLAMA_MODEL_NAME` | `qwen3-merged-aigc_zhv3-Q4_K_M.gguf` | 传给 `llama-server` 的模型标识 |
+| `AIGC_RKLLM_BASE_URL` | `http://127.0.0.1:8182` | 本地 `rkllm_server` 地址（`AIGC_ENGINE=rkllm` 时生效） |
+| `AIGC_RKLLM_MODEL_NAME` | `qwen3-merged-aigc_zhv3-rk3576-w4a16.rkllm` | 传给 `rkllm_server` 的模型标识 |
 | `AIGC_DB_PATH` | `data/rewriter.db` | SQLite 数据库路径 |
 | `AIGC_NODE_IP` | `127.0.0.1` | 展示在显示终端设置页的推理节点局域网 IP（`start_server.sh` 未设置时自动探测） |
 | `AIGC_ALLOWED_NETWORKS` | 本机 + RFC1918 私有网段 | 允许访问工作台与 API 的逗号分隔 CIDR 白名单 |

@@ -9,6 +9,7 @@ from app.inference.base import (
     estimate_tokens,
 )
 from app.inference.llamacpp import LlamaServerAdapter
+from app.inference.rkllm import RKLLMServerAdapter
 from app.inference.thinking_filter import FilterState, ThinkingFilter
 
 __all__ = [
@@ -17,6 +18,7 @@ __all__ = [
     "FilterState",
     "InferenceEngine",
     "LlamaServerAdapter",
+    "RKLLMServerAdapter",
     "RewriteRequest",
     "StreamDeltaEvent",
     "StreamEndEvent",

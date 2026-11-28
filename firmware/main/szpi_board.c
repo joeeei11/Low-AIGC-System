@@ -240,11 +240,12 @@ static esp_err_t szpi_lcd_and_lvgl_init(void) {
     esp_lcd_panel_io_handle_t io_handle = NULL;
     esp_lcd_panel_io_spi_config_t io_cfg;
     esp_lcd_panel_dev_config_t panel_cfg;
-    lv_color_t *draw_buf;
+    lv_color_t *draw_buf_1 = NULL;
+    lv_color_t *draw_buf_2 = NULL;
     esp_timer_create_args_t tick_args;
     esp_err_t err;
 
-    /* 1. SPI2 bus with DMA sized to our partial draw buffer (4.8 KB at 10 lines) */
+    /* 1. SPI2 bus with DMA sized to our partial draw buffer (e.g. 9.6 KB at 20 lines) */
     memset(&bus_cfg, 0, sizeof(bus_cfg));
     bus_cfg.sclk_io_num = CONFIG_SZPI_LCD_SPI_SCLK_GPIO;
     bus_cfg.mosi_io_num = CONFIG_SZPI_LCD_SPI_MOSI_GPIO;
@@ -266,11 +267,11 @@ static esp_err_t szpi_lcd_and_lvgl_init(void) {
 #else
     io_cfg.cs_gpio_num = CONFIG_SZPI_LCD_CS_GPIO;
 #endif
-    io_cfg.pclk_hz = 40 * 1000 * 1000;
+    io_cfg.pclk_hz = (unsigned int)CONFIG_SZPI_LCD_SPI_CLOCK_MHZ * 1000u * 1000u;
     io_cfg.lcd_cmd_bits = 8;
     io_cfg.lcd_param_bits = 8;
     io_cfg.spi_mode = 0;
-    io_cfg.trans_queue_depth = 6;
+    io_cfg.trans_queue_depth = 10;
     io_cfg.on_color_trans_done = on_lcd_color_trans_done;
     io_cfg.user_ctx = &s_lvgl_disp_drv;
 
@@ -295,19 +296,28 @@ static esp_err_t szpi_lcd_and_lvgl_init(void) {
     ESP_ERROR_CHECK(esp_lcd_panel_invert_color(s_panel_handle, true));
     ESP_ERROR_CHECK(esp_lcd_panel_disp_on_off(s_panel_handle, true));
 
-    /* 4. LVGL init with strictly 10-line RGB565 single partial draw buffer (4,800 B) */
+    /* 4. LVGL init with double DMA partial draw buffers (parallel CPU render + SPI DMA flush) */
     lv_init();
-    draw_buf = (lv_color_t *)heap_caps_malloc(draw_buf_bytes, MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL);
-    if (draw_buf == NULL) {
-        ESP_LOGE(TAG, "Failed to allocate LVGL draw buffer (%u bytes)", (unsigned int)draw_buf_bytes);
+    draw_buf_1 = (lv_color_t *)heap_caps_malloc(draw_buf_bytes, MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL);
+    if (draw_buf_1 == NULL) {
+        ESP_LOGE(TAG, "Failed to allocate LVGL draw buffer 1 (%u bytes)", (unsigned int)draw_buf_bytes);
         return ESP_ERR_NO_MEM;
     }
-    ESP_LOGI(TAG, "LVGL single partial draw buffer: %u lines (%u px, %u bytes)",
+#if CONFIG_SZPI_LCD_DOUBLE_BUFFER
+    draw_buf_2 = (lv_color_t *)heap_caps_malloc(draw_buf_bytes, MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL);
+    if (draw_buf_2 == NULL) {
+        ESP_LOGW(TAG, "Failed to allocate LVGL draw buffer 2 (%u bytes); falling back to single buffer",
+                 (unsigned int)draw_buf_bytes);
+    }
+#endif
+    ESP_LOGI(TAG, "LVGL %s partial draw buffer: %u lines (%u px, %u bytes each), SPI=%u MHz",
+             (draw_buf_2 != NULL) ? "double" : "single",
              (unsigned int)CONFIG_SZPI_LCD_DRAW_BUF_LINES,
              (unsigned int)draw_buf_pixels,
-             (unsigned int)draw_buf_bytes);
+             (unsigned int)draw_buf_bytes,
+             (unsigned int)CONFIG_SZPI_LCD_SPI_CLOCK_MHZ);
 
-    lv_disp_draw_buf_init(&s_lvgl_draw_buf, draw_buf, NULL, (uint32_t)draw_buf_pixels);
+    lv_disp_draw_buf_init(&s_lvgl_draw_buf, draw_buf_1, draw_buf_2, (uint32_t)draw_buf_pixels);
 
     lv_disp_drv_init(&s_lvgl_disp_drv);
     s_lvgl_disp_drv.hor_res = SZPI_LCD_H_RES;

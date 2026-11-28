@@ -24,7 +24,9 @@ Key environment variables (aligned with server/app/config.py):
   SERVER_HOST                Bind host for FastAPI (default: 0.0.0.0)
   PORT                       Bind port for FastAPI (default: 8000)
   LOG_LEVEL                  Uvicorn log level (default: info)
+  AIGC_ENGINE                Inference backend: llamacpp|rkllm (default: llamacpp)
   AIGC_LLAMA_BASE_URL        Local llama-server URL (default: http://127.0.0.1:8181)
+  AIGC_RKLLM_BASE_URL        Local rkllm-server URL (default: http://127.0.0.1:8182)
   AIGC_ALLOWED_NETWORKS      Comma-separated allowed CIDRs (default: loopback + RFC1918 LAN)
   AIGC_DISPLAY_SERIAL_PORT   Fixed path (/dev/ttyESP32 or /dev/serial/by-id/...), "auto" for
                              passive ping discovery, or "disabled" to turn off serial link
@@ -55,8 +57,11 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
+export AIGC_ENGINE="${AIGC_ENGINE:-llamacpp}"
 export AIGC_LLAMA_BASE_URL="${AIGC_LLAMA_BASE_URL:-http://127.0.0.1:${LLAMA_PORT}}"
 export AIGC_LLAMA_MODEL_NAME="${AIGC_LLAMA_MODEL_NAME:-qwen3-merged-aigc_zhv3-Q4_K_M.gguf}"
+export AIGC_RKLLM_BASE_URL="${AIGC_RKLLM_BASE_URL:-http://127.0.0.1:8182}"
+export AIGC_RKLLM_MODEL_NAME="${AIGC_RKLLM_MODEL_NAME:-qwen3-merged-aigc_zhv3-rk3576-w4a16.rkllm}"
 export AIGC_ALLOWED_NETWORKS="${AIGC_ALLOWED_NETWORKS:-127.0.0.0/8,::1/128,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16}"
 export AIGC_DB_PATH="${AIGC_DB_PATH:-${SERVER_DIR}/data/rewriter.db}"
 export AIGC_DEFAULT_MODE="${AIGC_DEFAULT_MODE:-standard}"
@@ -69,6 +74,14 @@ if [[ -z "${AIGC_NODE_IP:-}" ]]; then
   DETECTED_IP=""
   if command -v hostname >/dev/null 2>&1; then
     DETECTED_IP="$(hostname -I 2>/dev/null | awk '{print $1}' || true)"
+    if [[ -z "${DETECTED_IP}" && "${DRY_RUN}" -eq 0 ]]; then
+      # On cold boot Wi-Fi DHCP may arrive a few seconds after service start
+      for _ in 1 2 3 4 5 6 7 8 9 10; do
+        sleep 1
+        DETECTED_IP="$(hostname -I 2>/dev/null | awk '{print $1}' || true)"
+        [[ -n "${DETECTED_IP}" ]] && break
+      done
+    fi
   fi
   export AIGC_NODE_IP="${DETECTED_IP:-127.0.0.1}"
 else

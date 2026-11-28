@@ -103,10 +103,19 @@ menu "ST7789 240x320 SPI LCD & Backlight"
         range 10 100
         default 80
 
+    config SZPI_LCD_SPI_CLOCK_MHZ
+        int "LCD SPI clock frequency (MHz)"
+        range 20 80
+        default 60
+
     config SZPI_LCD_DRAW_BUF_LINES
-        int "LVGL partial draw buffer lines (10 lines = 4.8 KB RGB565)"
-        range 10 20
-        default 10
+        int "LVGL partial draw buffer lines per buffer (20 lines = 9.6 KB RGB565)"
+        range 10 40
+        default 20
+
+    config SZPI_LCD_DOUBLE_BUFFER
+        bool "Enable LVGL double DMA draw buffers for parallel CPU render + SPI flush"
+        default y
 endmenu
 
 menu "Diagnostics & SRAM Budget Guard"

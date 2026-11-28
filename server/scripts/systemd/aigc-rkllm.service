@@ -1,0 +1,29 @@
+[Unit]
+Description=Edge AIGC Rewriter - RK3576 RKLLM NPU Inference Daemon
+After=local-fs.target
+StartLimitIntervalSec=120
+StartLimitBurst=5
+
+[Service]
+Type=simple
+User=lckfb
+Group=lckfb
+SupplementaryGroups=render video
+WorkingDirectory=/home/lckfb/08-AIGCwriter/server
+LimitNOFILE=102400
+
+# Lock RK3576 NPU to performance governor (950 MHz) before loading .rkllm
+ExecStartPre=+/bin/sh -c 'for g in /sys/class/devfreq/*npu*/governor; do [ -f "$g" ] && echo performance > "$g" || true; done'
+
+Environment=RKLLM_PORT=8182
+Environment=RKLLM_N_CTX=2048
+Environment=RKLLM_MAX_NEW_TOKENS=1024
+ExecStart=/home/lckfb/08-AIGCwriter/server/scripts/start_rkllm_server.sh
+
+Restart=on-failure
+RestartSec=5
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

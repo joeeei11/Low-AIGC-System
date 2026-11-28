@@ -123,11 +123,17 @@ static void ui_task(void *arg) {
     display_ui_init(&s_ui, on_ui_touch_cmd, NULL);
 
     for (;;) {
+        uint32_t next_ms;
         if (xQueueReceive(s_state_queue, &snapshot, 0) == pdTRUE) {
             display_ui_apply_state(&s_ui, &snapshot);
         }
-        lv_timer_handler();
-        vTaskDelay(pdMS_TO_TICKS(UI_REFRESH_PERIOD_MS));
+        next_ms = lv_timer_handler();
+        if (next_ms < 5u) {
+            next_ms = 5u;
+        } else if (next_ms > UI_REFRESH_PERIOD_MS) {
+            next_ms = UI_REFRESH_PERIOD_MS;
+        }
+        vTaskDelay(pdMS_TO_TICKS(next_ms));
     }
 }
 

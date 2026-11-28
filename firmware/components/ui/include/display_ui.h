@@ -21,22 +21,24 @@ typedef struct {
     void *user_ctx;
     display_action_t cur_pause_action;
 
-    /* Root layout: 3-page swipeable tileview + bottom nav bar */
+    /* Root layout: 3-page swipeable tileview + bottom indicator nav bar */
     lv_obj_t *tileview;
     lv_obj_t *tile_status;
     lv_obj_t *tile_stats;
     lv_obj_t *tile_settings;
     lv_obj_t *nav_btns[3];
+    lv_obj_t *nav_labels[3];
+    lv_obj_t *nav_indicators[3];
     uint8_t active_page;
 
     /* Page 1: Main status widgets */
-    lv_obj_t *link_pill;
+    lv_obj_t *link_dot;
     lv_obj_t *link_label;
     lv_obj_t *engine_pill;
     lv_obj_t *engine_label;
-    lv_obj_t *banner_label;
 
     lv_obj_t *status_card;
+    lv_obj_t *state_dot;
     lv_obj_t *job_state_label;
     lv_obj_t *job_mode_pill;
     lv_obj_t *job_mode_label;
@@ -49,6 +51,7 @@ typedef struct {
     lv_obj_t *btn_pause_resume;
     lv_obj_t *btn_pause_resume_label;
     lv_obj_t *btn_cancel;
+    lv_obj_t *btn_cancel_label;
 
     /* Page 2: History stats widgets */
     lv_obj_t *stats_container;
@@ -60,6 +63,8 @@ typedef struct {
     /* Page 3: Settings & mode widgets */
     lv_obj_t *settings_container;
     lv_obj_t *mode_btns[3];
+    lv_obj_t *mode_labels[3];
+    lv_obj_t *mode_radios[3];
     lv_obj_t *mode_hint_label;
     lv_obj_t *val_transport;
     lv_obj_t *val_node_ip;

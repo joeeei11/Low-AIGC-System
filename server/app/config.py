@@ -60,8 +60,11 @@ class AppConfig:
     checkpoint_interval_s: float = 600.0
 
     # Inference engine & display transport defaults
+    engine_type: str = "llamacpp"
     llama_base_url: str = "http://127.0.0.1:8181"
     llama_model_name: str = "qwen3-merged-aigc_zhv3-Q4_K_M.gguf"
+    rkllm_base_url: str = "http://127.0.0.1:8182"
+    rkllm_model_name: str = "qwen3-merged-aigc_zhv3-rk3576-w4a16.rkllm"
     engine_health_poll_interval_s: float = 2.0
     display_transport: str = "usb_serial"
     display_serial_port: str | None = None
@@ -157,9 +160,14 @@ class AppConfig:
                 )
             ),
             inter_token_timeout_s=float(inter_timeout_raw),
+            engine_type=os.getenv("AIGC_ENGINE", defaults.engine_type).strip().lower(),
             llama_base_url=os.getenv("AIGC_LLAMA_BASE_URL", defaults.llama_base_url),
             llama_model_name=os.getenv(
                 "AIGC_LLAMA_MODEL_NAME", defaults.llama_model_name
+            ),
+            rkllm_base_url=os.getenv("AIGC_RKLLM_BASE_URL", defaults.rkllm_base_url),
+            rkllm_model_name=os.getenv(
+                "AIGC_RKLLM_MODEL_NAME", defaults.rkllm_model_name
             ),
             engine_health_poll_interval_s=float(
                 os.getenv(
