@@ -8,7 +8,30 @@ from collections.abc import AsyncIterator, Callable, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
-from app.models import BudgetSource, EngineState, RewriteMode
+from app.models import MODE_PRESETS, BudgetSource, EngineState, RewriteMode
+
+
+def format_context_anchor_prompt(anchor: str) -> str:
+    """Format the reference-only context anchor instruction (spec.md Section 6)."""
+    return f"【上文参考（仅作人称与语气参考，禁止输出或复述此句）】：{anchor}\n"
+
+
+def build_user_message(text: str, context_anchor: str | None = None) -> str:
+    """Build the user-role message carrying optional reference-only context anchor."""
+    if context_anchor:
+        return f"{format_context_anchor_prompt(context_anchor)}请改写以下正文：\n{text}"
+    return f"请改写以下正文：\n{text}"
+
+
+def build_prompt_text_for_counting(
+    mode: RewriteMode,
+    text: str,
+    context_anchor: str | None = None,
+) -> str:
+    """Assemble full prompt text (system + user + optional anchor) for token counting."""
+    preset = MODE_PRESETS[mode]
+    user_msg = build_user_message(text, context_anchor)
+    return f"{preset.system_prompt}\n{user_msg}"
 
 
 def estimate_tokens(text: str) -> int:
@@ -87,7 +110,7 @@ class InferenceEngine(ABC):
         context_anchor: str | None = None,
     ) -> int:
         """Return token count for a full formatted prompt (override for chat templates)."""
-        combined = text if not context_anchor else f"{context_anchor}\n{text}"
+        combined = build_prompt_text_for_counting(mode, text, context_anchor)
         return await self.count_tokens(combined)
 
     @abstractmethod
@@ -119,6 +142,9 @@ class FakeInferenceEngine(InferenceEngine):
         rewrite_fn: Callable[[RewriteRequest], Sequence[str]] | None = None,
         tokens_fn: Callable[[str, RewriteRequest], int] | None = None,
         before_chunk_hook: Callable[[RewriteRequest, int, str], Any] | None = None,
+        count_tokens_fn: Callable[[str], int] | None = None,
+        count_prompt_tokens_fn: Callable[[RewriteMode, str, str | None], int]
+        | None = None,
     ) -> None:
         self.engine_state = engine_state
         self.n_ctx = n_ctx
@@ -130,6 +156,8 @@ class FakeInferenceEngine(InferenceEngine):
         self._rewrite_fn = rewrite_fn
         self._tokens_fn = tokens_fn
         self._before_chunk_hook = before_chunk_hook
+        self._count_tokens_fn = count_tokens_fn
+        self._count_prompt_tokens_fn = count_prompt_tokens_fn
         self.calls: list[RewriteRequest] = []
         self.closed: bool = False
 
@@ -172,7 +200,19 @@ class FakeInferenceEngine(InferenceEngine):
         )
 
     async def count_tokens(self, text: str) -> int:
+        if self._count_tokens_fn is not None:
+            return self._count_tokens_fn(text)
         return estimate_tokens(text)
+
+    async def count_prompt_tokens(
+        self,
+        mode: RewriteMode,
+        text: str,
+        context_anchor: str | None = None,
+    ) -> int:
+        if self._count_prompt_tokens_fn is not None:
+            return self._count_prompt_tokens_fn(mode, text, context_anchor)
+        return await super().count_prompt_tokens(mode, text, context_anchor)
 
     async def get_context_info(self) -> EngineContextInfo:
         return EngineContextInfo(

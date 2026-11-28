@@ -8,10 +8,14 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
+from app.budget import (
+    ContextBudgetManager,
+    dedup_anchor_prefix,
+    extract_context_anchor,
+)
 from app.config import AppConfig
 from app.db import JobRecord, SQLiteRepository, compute_progress_pct
 from app.inference.base import (
-    EngineContextInfo,
     InferenceEngine,
     RewriteRequest,
     StreamDeltaEvent,
@@ -26,12 +30,14 @@ from app.models import (
     JobDetail,
     JobsListResponse,
     JobStatus,
+    QualityWarning,
     RewriteMode,
     SnapshotData,
     SnapshotResponse,
     StatsResponse,
+    WarningType,
 )
-from app.segmenter import segment_text, trim_segment_output
+from app.segmenter import reassemble_segments, trim_segment_output
 from app.ws import EventHub
 
 logger = logging.getLogger(__name__)
@@ -132,11 +138,15 @@ class Orchestrator:
         repo: SQLiteRepository,
         engine: InferenceEngine,
         event_hub: EventHub | None = None,
+        budget_manager: ContextBudgetManager | None = None,
     ) -> None:
         self.config = config
         self.repo = repo
         self.engine = engine
         self.event_hub = event_hub or EventHub()
+        self.budget_manager = budget_manager or ContextBudgetManager(
+            engine=engine, config=config
+        )
         self.state_lock = asyncio.Lock()
 
         self._speed_tracker = SpeedTracker(
@@ -145,11 +155,6 @@ class Orchestrator:
         )
         self._active_runtime: _ActiveRuntime | None = None
         self._engine_state: EngineState = EngineState.READY
-        self._context_info: EngineContextInfo = EngineContextInfo(
-            n_ctx=config.n_ctx,
-            tokenizer_source=BudgetSource.ENGINE,
-            warnings=[],
-        )
         self._display_connected: bool = config.display_connected
         self._display_transport: str = config.display_transport
         self._node_ip: str = config.node_ip
@@ -162,8 +167,8 @@ class Orchestrator:
 
     async def start(self) -> None:
         self.repo.initialize()
-        self._engine_state = await self.engine.check_health()
-        self._context_info = await self.engine.get_context_info()
+        status = await self.budget_manager.refresh_status()
+        self._engine_state = status.engine_state
         self._stopping = False
 
         if self.repo.get_queued_jobs():
@@ -195,21 +200,21 @@ class Orchestrator:
     # --- Public query APIs ---
 
     async def get_health(self) -> HealthResponse:
+        status = await self.budget_manager.refresh_status()
         async with self.state_lock:
-            n_ctx = self._context_info.n_ctx
-            effective = min(n_ctx, self.config.quality_window_tokens)
+            self._engine_state = status.engine_state
             return HealthResponse(
                 ok=True,
                 boot_id=self.event_hub.boot_id,
-                engine_state=self._engine_state,
-                n_ctx=n_ctx,
-                effective_context_tokens=effective,
-                tokenizer_source=self._context_info.tokenizer_source,
+                engine_state=status.engine_state,
+                n_ctx=status.n_ctx,
+                effective_context_tokens=status.effective_context_tokens,
+                tokenizer_source=status.tokenizer_source,
                 display_connected=self._display_connected,
                 display_transport=self._display_transport,
                 node_ip=self._node_ip,
                 default_mode=self.repo.get_default_mode(),
-                warnings=list(self._context_info.warnings),
+                warnings=list(status.warnings),
             )
 
     async def get_snapshot(self) -> SnapshotResponse:
@@ -272,22 +277,28 @@ class Orchestrator:
         if len(text) > self.config.max_input_chars:
             raise TextTooLongError("文本超过单次最大长度限制")
 
-        drafts = segment_text(text, max_chars=self.config.heuristic_segment_chars)
-        if not drafts:
+        if mode is not None:
+            locked_mode = mode
+        else:
+            async with self.state_lock:
+                locked_mode = self.repo.get_default_mode()
+
+        # Stage 1: heuristic segmentation validated with available counter (outside state_lock)
+        plan = await self.budget_manager.segment_for_submit(text, mode=locked_mode)
+        if not plan.drafts:
             raise EmptyTextError("文本不能为空")
 
         now_ts = int(time.time())
         async with self.state_lock:
-            locked_mode = mode if mode is not None else self.repo.get_default_mode()
-            budget_source = self._context_info.tokenizer_source
+            self._engine_state = plan.status.engine_state
             job_id = self.repo.next_job_id(now_ts)
             job = self.repo.create_job_with_segments(
                 job_id=job_id,
                 mode=locked_mode,
-                budget_source=budget_source,
+                budget_source=plan.budget_source,
                 source_text=text,
                 segments=[
-                    (d.input_text, d.input_hash, d.separator_after) for d in drafts
+                    (d.input_text, d.input_hash, d.separator_after) for d in plan.drafts
                 ],
                 created_at=now_ts,
             )
@@ -439,8 +450,64 @@ class Orchestrator:
             if job_to_run is not None:
                 await self._execute_job(job_to_run.job_id)
 
+    async def _rebudget_estimate_job_if_needed(self, job_id: str) -> None:
+        """Stage 2a: re-segment `estimate` job with exact engine counting when seg_done==0."""
+        async with self.state_lock:
+            job = self.repo.get_job(job_id)
+            if (
+                job is None
+                or job.status not in (JobStatus.RUNNING, JobStatus.PAUSING)
+                or job.budget_source != BudgetSource.ESTIMATE
+                or job.seg_done > 0
+                or not job.source_text
+            ):
+                return
+            source_text = job.source_text
+            job_mode = job.mode
+
+        rebudget = await self.budget_manager.resegment_for_execution(
+            source_text, mode=job_mode
+        )
+        if rebudget is None or not rebudget.drafts:
+            return
+
+        async with self.state_lock:
+            current = self.repo.get_job(job_id)
+            if (
+                current is None
+                or current.status not in (JobStatus.RUNNING, JobStatus.PAUSING)
+                or current.seg_done > 0
+                or current.budget_source != BudgetSource.ESTIMATE
+            ):
+                return
+            updated_job = self.repo.replace_pending_segments_for_rebudget(
+                job_id=job_id,
+                segments=[
+                    (d.input_text, d.input_hash, d.separator_after)
+                    for d in rebudget.drafts
+                ],
+                budget_source=rebudget.budget_source,
+            )
+            if updated_job is not None:
+                queue_len = len(self.repo.get_queued_jobs())
+                self.event_hub.broadcast_locked(
+                    "job_updated",
+                    {
+                        "job": updated_job.to_summary().model_dump(mode="json"),
+                        "queue_len": queue_len,
+                    },
+                )
+                logger.info(
+                    "Job re-budgeted job_id=%s seg_total=%d budget_source=%s",
+                    job_id,
+                    updated_job.seg_total,
+                    updated_job.budget_source.value,
+                )
+
     async def _execute_job(self, job_id: str) -> None:
         try:
+            await self._rebudget_estimate_job_if_needed(job_id)
+
             while not self._stopping:
                 async with self.state_lock:
                     job = self.repo.get_job(job_id)
@@ -454,60 +521,131 @@ class Orchestrator:
                         return
                     seg = pending[0]
                     job_mode = job.mode
+                    prev_output = (
+                        self.repo.get_previous_segment_output(job_id, seg.seg_index)
+                        if (self.config.context_anchor_enabled and seg.seg_index > 0)
+                        else None
+                    )
                     if self._active_runtime is None or self._active_runtime.job_id != job_id:
                         self._active_runtime = _ActiveRuntime(job_id=job_id)
                     self._active_runtime.current_segment_text = ""
 
+                # Stage 2b: exact pre-request budget check & optional context anchor (outside state_lock)
+                context_anchor = (
+                    extract_context_anchor(
+                        prev_output, max_chars=self.config.context_anchor_max_chars
+                    )
+                    if (self.config.context_anchor_enabled and prev_output)
+                    else None
+                )
+                sub_plans = await self.budget_manager.plan_segment_subrequests(
+                    text=seg.input_text or "",
+                    mode=job_mode,
+                    context_anchor=context_anchor,
+                )
+                if len(sub_plans) > 1:
+                    logger.info(
+                        "Segment split into sub-requests job_id=%s seg_index=%d sub_count=%d",
+                        job_id,
+                        seg.seg_index,
+                        len(sub_plans),
+                    )
+
                 # Perform streaming inference strictly OUTSIDE state_lock
                 seg_start_mono = time.monotonic()
                 self._speed_tracker.start_segment(seg_start_mono)
-                raw_chunks: list[str] = []
+                sub_outputs: list[tuple[str, str]] = []
                 finish_reason = "stop"
                 generated_tokens = 0
 
-                request = RewriteRequest(
-                    text=seg.input_text or "",
-                    mode=job_mode,
-                    job_id=job_id,
-                    seg_index=seg.seg_index,
-                )
+                for sub_plan in sub_plans:
+                    sub_chunks: list[str] = []
+                    sub_finish_reason = "stop"
+                    sub_tokens = 0
+                    request = RewriteRequest(
+                        text=sub_plan.text,
+                        mode=job_mode,
+                        max_tokens=sub_plan.max_tokens,
+                        context_anchor=sub_plan.context_anchor,
+                        job_id=job_id,
+                        seg_index=seg.seg_index,
+                    )
 
-                async for event in self.engine.stream_rewrite(request):
-                    if isinstance(event, StreamDeltaEvent):
-                        raw_chunks.append(event.delta)
-                        self._speed_tracker.record_delta(
-                            len(event.delta), timestamp=event.timestamp
-                        )
-                        tok_est = self._speed_tracker.estimate(event.timestamp)
-                        async with self.state_lock:
-                            if (
-                                self._active_runtime is not None
-                                and self._active_runtime.job_id == job_id
-                            ):
-                                self._active_runtime.current_segment_text += event.delta
-                                self._active_runtime.tok_per_sec_est = tok_est
-                            self.event_hub.broadcast_locked(
-                                "token_delta",
-                                {
-                                    "job_id": job_id,
-                                    "seg_index": seg.seg_index,
-                                    "delta": event.delta,
-                                    "tok_per_sec_est": tok_est,
-                                },
+                    async for event in self.engine.stream_rewrite(request):
+                        if isinstance(event, StreamDeltaEvent):
+                            sub_chunks.append(event.delta)
+                            self._speed_tracker.record_delta(
+                                len(event.delta), timestamp=event.timestamp
                             )
-                    elif isinstance(event, StreamEndEvent):
-                        finish_reason = event.finish_reason
-                        generated_tokens = event.generated_tokens
+                            tok_est = self._speed_tracker.estimate(event.timestamp)
+                            async with self.state_lock:
+                                if (
+                                    self._active_runtime is not None
+                                    and self._active_runtime.job_id == job_id
+                                ):
+                                    self._active_runtime.current_segment_text += (
+                                        event.delta
+                                    )
+                                    self._active_runtime.tok_per_sec_est = tok_est
+                                self.event_hub.broadcast_locked(
+                                    "token_delta",
+                                    {
+                                        "job_id": job_id,
+                                        "seg_index": seg.seg_index,
+                                        "delta": event.delta,
+                                        "tok_per_sec_est": tok_est,
+                                    },
+                                )
+                        elif isinstance(event, StreamEndEvent):
+                            sub_finish_reason = event.finish_reason
+                            sub_tokens = event.generated_tokens
+
+                    sub_outputs.append(
+                        (trim_segment_output("".join(sub_chunks)), sub_plan.separator_after)
+                    )
+                    generated_tokens += sub_tokens
+                    if sub_finish_reason == "length":
+                        finish_reason = "length"
+                    elif finish_reason != "length":
+                        finish_reason = sub_finish_reason
 
                 elapsed_s = time.monotonic() - seg_start_mono
                 seg_inference_ms = max(1, round(elapsed_s * 1000))
-                trimmed_output = trim_segment_output("".join(raw_chunks))
+                trimmed_output = reassemble_segments(sub_outputs)
+
+                warnings: list[QualityWarning] = []
+                if (
+                    self.config.context_anchor_enabled
+                    and seg.seg_index > 0
+                    and (context_anchor or prev_output)
+                ):
+                    trimmed_output, was_deduped = dedup_anchor_prefix(
+                        trimmed_output,
+                        anchor=context_anchor,
+                        prev_output=prev_output,
+                        min_overlap=self.config.context_anchor_dedup_min_chars,
+                    )
+                    if was_deduped:
+                        warnings.append(
+                            QualityWarning(
+                                type=WarningType.DEDUP_PREFIX,
+                                missing=[],
+                                added=[],
+                            )
+                        )
+                        logger.info(
+                            "Context anchor prefix deduplicated job_id=%s seg_index=%d",
+                            job_id,
+                            seg.seg_index,
+                        )
+
                 self._speed_tracker.record_segment_completed(
                     output_chars=len(trimmed_output),
                     generated_tokens=generated_tokens,
                 )
 
                 job_finished = False
+                warnings_payload = [w.model_dump(mode="json") for w in warnings]
                 async with self.state_lock:
                     commit_res = self.repo.commit_segment(
                         job_id=job_id,
@@ -517,7 +655,7 @@ class Orchestrator:
                         inference_ms=seg_inference_ms,
                         finish_reason=finish_reason,
                         retry_count=0,
-                        warnings=[],
+                        warnings=warnings,
                         completed_at=int(time.time()),
                     )
                     if (
@@ -540,7 +678,7 @@ class Orchestrator:
                                 ),
                                 "generated_tokens": generated_tokens,
                                 "retry_count": 0,
-                                "warnings": [],
+                                "warnings": warnings_payload,
                                 "output_text": commit_res.output_text,
                             },
                         )
