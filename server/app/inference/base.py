@@ -131,6 +131,7 @@ class FakeInferenceEngine(InferenceEngine):
         self._tokens_fn = tokens_fn
         self._before_chunk_hook = before_chunk_hook
         self.calls: list[RewriteRequest] = []
+        self.aborted_calls: list[RewriteRequest] = []
         self.closed: bool = False
 
     async def stream_rewrite(self, request: RewriteRequest) -> AsyncIterator[StreamEvent]:
@@ -145,31 +146,35 @@ class FakeInferenceEngine(InferenceEngine):
             ]
 
         collected: list[str] = []
-        for idx, chunk in enumerate(chunks):
-            if self._before_chunk_hook is not None:
-                res = self._before_chunk_hook(request, idx, chunk)
-                if asyncio.iscoroutine(res):
-                    await res
-            if self.chunk_delay_s > 0:
-                await asyncio.sleep(self.chunk_delay_s)
-            collected.append(chunk)
-            yield StreamDeltaEvent(
-                delta=chunk,
+        try:
+            for idx, chunk in enumerate(chunks):
+                if self._before_chunk_hook is not None:
+                    res = self._before_chunk_hook(request, idx, chunk)
+                    if asyncio.iscoroutine(res):
+                        await res
+                if self.chunk_delay_s > 0:
+                    await asyncio.sleep(self.chunk_delay_s)
+                collected.append(chunk)
+                yield StreamDeltaEvent(
+                    delta=chunk,
+                    timestamp=time.monotonic(),
+                    delta_tokens=None,
+                )
+
+            full_output = "".join(collected)
+            if self._tokens_fn is not None:
+                gen_tokens = self._tokens_fn(full_output, request)
+            else:
+                gen_tokens = max(1, estimate_tokens(full_output.strip()))
+
+            yield StreamEndEvent(
+                finish_reason=self.finish_reason,
+                generated_tokens=gen_tokens,
                 timestamp=time.monotonic(),
-                delta_tokens=None,
             )
-
-        full_output = "".join(collected)
-        if self._tokens_fn is not None:
-            gen_tokens = self._tokens_fn(full_output, request)
-        else:
-            gen_tokens = max(1, estimate_tokens(full_output.strip()))
-
-        yield StreamEndEvent(
-            finish_reason=self.finish_reason,
-            generated_tokens=gen_tokens,
-            timestamp=time.monotonic(),
-        )
+        except (asyncio.CancelledError, GeneratorExit):
+            self.aborted_calls.append(request)
+            raise
 
     async def count_tokens(self, text: str) -> int:
         return estimate_tokens(text)

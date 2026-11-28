@@ -7,6 +7,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
+from app.arbitrator import arbitrate_segment_completion
 from app.models import (
     ACTIVE_STATUSES,
     TERMINAL_STATUSES,
@@ -129,16 +130,13 @@ class CommitSegmentResult:
     output_text: str
     status_changed: bool
     stats: StatsResponse | None
+    discarded: bool = False
 
 
 def _default_segment_arbitration(
     current_status: JobStatus, seg_done: int, seg_total: int
 ) -> JobStatus:
-    if seg_done >= seg_total:
-        return JobStatus.COMPLETED
-    if current_status == JobStatus.PAUSING:
-        return JobStatus.PAUSED
-    return current_status
+    return arbitrate_segment_completion(current_status, seg_done, seg_total).next_status
 
 
 class SQLiteRepository:
@@ -494,6 +492,22 @@ class SQLiteRepository:
                     stats=None,
                 )
 
+            # Defense-in-depth: reject late segment commits if job was already cancelled/terminal/paused
+            pre_decision = arbitrate_segment_completion(
+                job.status, job.seg_done + 1, job.seg_total
+            )
+            if not pre_decision.ok:
+                assembled = self._assemble_done_output(job_id)
+                conn.execute("COMMIT;")
+                return CommitSegmentResult(
+                    already_done=False,
+                    job=job,
+                    output_text=assembled,
+                    status_changed=False,
+                    stats=None,
+                    discarded=True,
+                )
+
             warnings_json = json.dumps(
                 [w.model_dump(mode="json") for w in warnings], ensure_ascii=False
             )
@@ -632,6 +646,17 @@ class SQLiteRepository:
             tuple(s.value for s in ACTIVE_STATUSES),
         ).fetchone()
         return self._row_to_job(row) if row is not None else None
+
+    def get_recoverable_jobs(self) -> list[JobRecord]:
+        """Return any jobs persisted in `running` or `pausing` for startup recovery."""
+        rows = self.conn.execute(
+            """
+            SELECT * FROM jobs
+            WHERE status IN ('running', 'pausing')
+            ORDER BY created_at ASC, rowid ASC;
+            """
+        ).fetchall()
+        return [self._row_to_job(r) for r in rows]
 
     def get_queued_jobs(self) -> list[JobRecord]:
         rows = self.conn.execute(

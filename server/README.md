@@ -8,7 +8,8 @@
 - `app/transport/`：显示终端传输抽象层（后续接入 USB 串口 JSON-Lines，预留 Wi-Fi）；
 - `app/db.py`：SQLite 持久化（WAL、`busy_timeout=5000ms`、`foreign_keys=ON`、`PRAGMA user_version=1` 迁移、原子幂等分片提交事务与被动检查点）；
 - `app/ws.py`：`EventHub`（每次启动生成 `boot_id`、内存单调 `seq`、临界区快照注册与事件广播）；
-- `app/orchestrator.py`：任务编排、单异步状态锁、3 秒滑窗实时速度估算与真实 Token 平均速度统计；
+- `app/arbitrator.py`：改写任务状态迁移表与优先级纯裁决模块（终态不可逆、`cancel` 优先于 `pause`、末片完成优先于 `pausing`、幂等与启动恢复规则）；
+- `app/orchestrator.py`：任务编排、唯一单异步状态锁仲裁入口、Worker 4 检查点 `control_version` 核对、启动断点恢复、默认改写模式切换、3 秒滑窗实时速度估算与真实 Token 平均速度统计；
 - `tests/`：端到端自动化测试（Testing Seam 1）；
 - `scripts/`：板端模型下载与服务启动脚本。
 
