@@ -1,0 +1,28 @@
+# Edge AIGC Rewriter — 实战派 ESP32-C3 显示终端固定串口 udev 规则模板
+#
+# 重要提醒（ADR-0004）：
+#   本项目严禁在未实机核验前硬编码单一 VID:PID 或设备节点名。
+#   请先将实战派 ESP32-C3 插入泰山派 RK3576 的 USB-HOST 口，并执行以下实机核查：
+#
+#   1. 查看实际 USB-UART 桥接芯片型号与 VID:PID：
+#        lsusb
+#        ls -la /dev/serial/by-id/
+#
+#   2. 查看该串口节点的 udev 属性（将 <DEV> 替换为实测节点，例如 ttyUSB0 / ttyACM...）：
+#        udevadm info -a -n /dev/<DEV> | grep -E 'ATTRS\{idVendor\}|ATTRS\{idProduct\}|ATTRS\{serial\}' | head -n 6
+#
+#   3. 复制本模板到系统目录，并将下方占位符替换为第 2 步查到的 4 位十六进制小写 ID：
+#        sudo cp server/scripts/99-aigcwriter-esp32.rules.template /etc/udev/rules.d/99-aigcwriter-esp32.rules
+#        sudo nano /etc/udev/rules.d/99-aigcwriter-esp32.rules
+#
+#   4. 重载规则并验证固定软链：
+#        sudo udevadm control --reload-rules && sudo udevadm trigger
+#        ls -l /dev/ttyESP32
+#
+#   5. 将实测桥接芯片型号、VID:PID、Linux 驱动与设备节点回填至：
+#        docs/adr/0004-usb-uart-bridge-hardware-topology.md
+
+SUBSYSTEM=="tty", ATTRS{idVendor}=="REPLACE_WITH_LSUSB_VENDOR_ID", ATTRS{idProduct}=="REPLACE_WITH_LSUSB_PRODUCT_ID", MODE="0660", GROUP="dialout", SYMLINK+="ttyESP32"
+
+# 如同一台 RK3576 接入多块相同 VID:PID 的 USB-UART 桥接芯片，可改用带序列号精确匹配版本：
+# SUBSYSTEM=="tty", ATTRS{idVendor}=="REPLACE_WITH_LSUSB_VENDOR_ID", ATTRS{idProduct}=="REPLACE_WITH_LSUSB_PRODUCT_ID", ATTRS{serial}=="REPLACE_WITH_OPTIONAL_SERIAL", MODE="0660", GROUP="dialout", SYMLINK+="ttyESP32"
