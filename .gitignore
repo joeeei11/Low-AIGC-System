@@ -1,0 +1,36 @@
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+.venv/
+venv/
+.pytest_cache/
+*.egg-info/
+
+# 模型权重与本地数据（避免误提交大文件）
+*.gguf
+*.rkllm
+*.bin
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+*.sqlite3
+models/
+data/
+.worktrees/
+
+# ESP-IDF / Firmware 构建产物
+firmware/build/
+firmware/sdkconfig
+firmware/sdkconfig.old
+firmware/managed_components/
+firmware/host_tests/build/
+firmware/host_tests/*.exe
+
+# IDE & OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+*.log

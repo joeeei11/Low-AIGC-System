@@ -1,0 +1,11 @@
+ESP-ROM:esp32c3-api1-20210207
+Build:Feb  7 2021
+rst:0x1 (POWERON),boot:0xc (SPI_FAST_FLASH_BOOT)
+{"v":1,"type":"ping","fw":"0.1.0"}
+I (890) main: noise log line without json
+{"v":1,"type":"cmd","cmd_id":1,"action":"pause"}
+{"broken_json": true
+{"v":2,"type":"ping","fw":"9.9.9"}
+{"v":1,"type":"cmd","cmd_id":2,"action":"reboot"}
+{"v":1,"action":"pause"}
+{"v":1,"type":"cmd","cmd_id":3,"action":"set_mode","mode":"deep"}

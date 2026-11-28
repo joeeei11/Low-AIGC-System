@@ -1,0 +1,12 @@
+{"v":1,"type":"heartbeat","engine_state":"ready","transport":"usb_serial","node_ip":"192.168.1.50","default_mode":"standard"}
+{"v":1,"type":"heartbeat","engine_state":"loading","transport":"usb_serial","node_ip":"192.168.1.50","default_mode":"standard"}
+{"v":1,"type":"job_state","state":"running","queue_len":1,"seg_done":2,"seg_total":5,"progress_pct":40,"tok_per_sec_est":11.4,"job_mode":"standard","default_mode":"deep"}
+{"v":1,"type":"job_state","state":"idle","queue_len":0,"seg_done":0,"seg_total":0,"progress_pct":0,"tok_per_sec_est":0,"job_mode":"","default_mode":"deep"}
+{"v":1,"type":"stats","total_jobs":12,"total_chars":18420,"avg_tok_per_sec":10.8,"last_duration_s":24.5}
+{"v":1,"type":"ack","cmd_id":42,"ok":true,"state":"pausing","job_mode":"standard","default_mode":"deep"}
+{"v":1,"type":"ack","cmd_id":46,"ok":false,"state":"cancelled","job_mode":"standard","default_mode":"deep"}
+{"v":1,"type":"ping","fw":"0.1.0"}
+{"v":1,"type":"cmd","cmd_id":42,"action":"pause"}
+{"v":1,"type":"cmd","cmd_id":43,"action":"resume"}
+{"v":1,"type":"cmd","cmd_id":44,"action":"cancel"}
+{"v":1,"type":"cmd","cmd_id":45,"action":"set_mode","mode":"deep"}
