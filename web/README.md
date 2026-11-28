@@ -14,7 +14,7 @@
 
 ## 静态托管与访问方式
 
-推理节点启动后默认将仓库 `web/` 目录托管在根路径（也可通过环境变量 `AIGC_WEB_DIR` 或 `AppConfig.web_dir` 指定自定义目录）：
+推理节点启动后默认将仓库 `web/` 目录托管在根路径（使用 `server/scripts/start_server.sh` 时会自动导出 `AIGC_WEB_DIR`，也可手动通过环境变量 `AIGC_WEB_DIR` 或 `AppConfig.web_dir` 指定自定义目录）：
 
 - `GET /` → `index.html`
 - `GET /styles.css`、`GET /state.js`、`GET /app.js` → 核心工作台资源

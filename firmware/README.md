@@ -37,7 +37,7 @@ idf.py set-target esp32c3
 idf.py menuconfig
 # -> Edge AIGC Display Terminal (LCSC SZPI ESP32-C3)
 
-# 4. 编译并烧录（通过实战派 Type-C 串口，例如 /dev/ttyACM0 或 COMx）
+# 4. 编译并烧录（通过实战派 Type-C 串口，例如 /dev/ttyUSB0、/dev/ttyESP32 或 COMx，以实机识别结果为准）
 idf.py build
 idf.py -p <PORT> flash
 
@@ -84,6 +84,12 @@ python firmware/tools/gen_ui_charset.py --print-lv-font-conv
 ### 方式 1：使用 CMake + CTest（推荐，一次运行全部 3 组共 18 项测试）
 
 ```bash
+# Linux / macOS:
+cmake -S firmware/host_tests -B firmware/host_tests/build
+cmake --build firmware/host_tests/build
+ctest --test-dir firmware/host_tests/build --output-on-failure
+
+# Windows (MinGW):
 cmake -S firmware/host_tests -B firmware/host_tests/build -G "MinGW Makefiles"
 cmake --build firmware/host_tests/build
 ctest --test-dir firmware/host_tests/build --output-on-failure
