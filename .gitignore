@@ -28,6 +28,8 @@ firmware/managed_components/
 firmware/dependencies.lock
 firmware/host_tests/build/
 firmware/host_tests/*.exe
+firmware_stm32/build/
+firmware_stm32/third_party/
 
 # IDE & OS
 .vscode/

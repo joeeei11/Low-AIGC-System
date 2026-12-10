@@ -1,0 +1,18 @@
+[Unit]
+Description=Edge AIGC RK3576 Hardware Telemetry Sender (STM32F407 Monitor)
+After=network-online.target aigc-server.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=lckfb
+Group=dialout
+WorkingDirectory=/home/lckfb/08-AIGCwriter
+Environment=AIGC_TELEMETRY_SERIAL_PORT=/dev/ttySTM32
+Environment=AIGC_TELEMETRY_INTERVAL_S=1.0
+ExecStart=/usr/bin/python3 /home/lckfb/08-AIGCwriter/server/scripts/telemetry_daemon.py
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

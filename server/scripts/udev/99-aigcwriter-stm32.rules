@@ -1,0 +1,2 @@
+# Persistent symlink /dev/ttySTM32 for STM32F407VET6 RK3576 Telemetry Monitor (USB-FS CDC)
+SUBSYSTEM=="tty", ATTRS{idVendor}=="0483", ATTRS{idProduct}=="5740", ATTRS{serial}=="STM32F407-TELEM-01", SYMLINK+="ttySTM32", MODE="0666"

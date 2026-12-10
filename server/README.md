@@ -26,6 +26,7 @@
 | `start_rkllm_server.sh` | 启动 RK3576 NPU 本地守护 `app.inference.rkllm_server`（强制 `--host 127.0.0.1`、默认端口 `8182`、加载 `librkllmrt.so` 与 `.rkllm` 模型，支持 `--dry-run`） |
 | `start_server.sh` | 强制 `uvicorn app.main:app --workers 1` 启动编排服务，支持 `AIGC_ENGINE=llamacpp|rkllm` 切换后端，开机自动等待局域网 IP 就绪并衔接 `web/` 静态目录与 `/dev/ttyESP32`（支持 `--dry-run`） |
 | `install_systemd_services.sh` | 一键安装并启用 `scripts/systemd/aigc-rkllm.service` 与 `aigc-server.service`（开机自动锁定 NPU `performance` 满频、按依赖拉起双服务与故障自动重启；支持 `--dry-run`） |
+| `telemetry_daemon.py` | 零依赖 1 Hz RK3576 硬件遥测采集守护脚本（读取 SoC/NPU/A72 温度、NPU 频率、RAM/CPU、服务健康与 Wi-Fi RSSI，推送至 `/dev/ttySTM32`，配套 `scripts/systemd/aigc-telemetry.service` 与 `scripts/udev/99-aigcwriter-stm32.rules`） |
 | `99-aigcwriter-esp32.rules.template` | 创建 `/dev/ttyESP32`（`MODE="0660", GROUP="dialout"`）的 `udev` 规则模板；使用 `REPLACE_WITH_LSUSB_VENDOR_ID` / `REPLACE_WITH_LSUSB_PRODUCT_ID` 显式占位符，不硬编码未经实机验证的 VID/PID |
 
 ## 关键环境变量（对齐 `app/config.py`）
