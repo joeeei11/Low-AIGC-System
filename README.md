@@ -1,10 +1,8 @@
 <div align="center">
 
-<!-- 可选：生成 21:9 顶栏横幅后取消注释
-<img src="assets/banner.jpg" alt="08-AIGCwriter" width="100%" />
--->
+<img src="assets/banner.jpg" alt="Low-AIGC-System" width="100%" />
 
-# 08-AIGCwriter
+# Low-AIGC-System
 
 **基于 RK3576 边缘推理节点、Web 工作台、ESP32-C3 触控终端与 STM32F407 遥测副屏的离线中文降 AIGC 改写系统**
 
@@ -40,7 +38,7 @@
 
 ## 系统架构
 
-<img src="assets/system_architecture.svg" alt="08-AIGCwriter System Architecture" width="100%" />
+<img src="assets/system_architecture.svg" alt="Low-AIGC-System System Architecture" width="100%" />
 
 ---
 
@@ -110,7 +108,7 @@ ctest --test-dir firmware/host_tests/build --output-on-failure
 ## 目录结构
 
 ```text
-08-AIGCwriter/
+Low-AIGC-System/
 ├── assets/                   # README 架构图资源
 ├── protocol/                 # 三端通信协议规范与测试样例帧（HTTP/WS + JSON-Lines）
 ├── server/                   # RK3576 推理节点编排服务（FastAPI + 双引擎适配器 + 测试 + 板端脚本）

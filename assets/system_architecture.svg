@@ -26,7 +26,7 @@
   <rect x="0.5" y="0.5" width="1119" height="619" rx="16" fill="none" stroke="#E2E8F0" stroke-width="1" />
 
   <!-- Header -->
-  <text x="40" y="44" font-size="20" font-weight="700" fill="#0F172A">08-AIGCwriter · 边缘离线多端协同系统架构</text>
+  <text x="40" y="44" font-size="20" font-weight="700" fill="#0F172A">Low-AIGC-System · 边缘离线多端协同系统架构</text>
   <text x="40" y="66" font-size="13" fill="#64748B">RK3576 推理编排节点 · Web 工作台 · ESP32-C3 触控状态终端 · STM32F407 硬件遥测副屏</text>
 
   <!-- ==================== TOP: WEB WORKBENCH ==================== -->
