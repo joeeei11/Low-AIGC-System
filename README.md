@@ -31,6 +31,7 @@
 | **预算与结构保真** | `segmenter.py` 按自然段 → 句末标点 → 安全长度切分并保留原分隔符；`budget.py` 基于有效窗口（默认 `n_ctx=2048`）动态核算预算；`quality.py` 检出数字/日期/拉丁字符/引号/低改写警告（仅提示不重试）。 |
 | **安全与网络边界** | `security.py` 按 `AIGC_ALLOWED_NETWORKS`（默认本机 + RFC1918 私有网段）拦截非白名单访问（HTTP `403` / WS `1008`）；支持 `DELETE /api/history/texts` 历史原文清理。 |
 | **Web 工作台 (`web/`)** | 原生 HTML / CSS / ES Modules，零 Node 构建依赖，由 `server/` 直接静态托管；基于 `boot_id` + 单调 `seq` 实现 WS 流式同步与断线重连补齐。 |
+| **Android 移动工作台 (`mobile/`)** | Flutter Android 局域网 App，含泰山派 3M / ESP32-C3 真实 3D 模型 360° 引导与 STM32 弹窗提示、UDP 8001 自动发现、系统文本分享接收、运行中进度通知及 Light/Dark 双主题仪表舱。 |
 | **ESP32-C3 交互终端 (`firmware/`)** | **立创·实战派 ESP32-C3**（ST7789 240×320 + FT6336 电容触控），USB-UART `115200 8N1` JSON-Lines 双向协议（2 s 心跳 / 6 s 离线判定 / 250 ms 节流）；仅传状态与统计、不传动态正文；Flash 固定中文子集（0 B SRAM），运行期监测内部 SRAM 最小剩余堆 ≥ 64 KB。 |
 | **STM32F407 遥测副屏 (`firmware_stm32/`)** | **STM32F407VET6（168 MHz）** + 16 位 FSMC 并口 ILI9341（320×240 横屏），通过原生 `USB_OTG_FS` TinyUSB CDC（`/dev/ttySTM32`）接收 1 Hz JSON-Lines 硬件遥测（SoC/NPU/A72 温度、NPU 频率、CPU/RAM、服务状态与 Wi-Fi RSSI），对主业务零侵入。 |
 
@@ -113,6 +114,7 @@ Low-AIGC-System/
 ├── protocol/                 # 三端通信协议规范与测试样例帧（HTTP/WS + JSON-Lines）
 ├── server/                   # RK3576 推理节点编排服务（FastAPI + 双引擎适配器 + 测试 + 板端脚本）
 ├── web/                      # Web 工作台（原生 HTML/CSS/JS，零构建，由 server 静态托管）
+├── mobile/                   # Android 局域网移动工作台（Flutter + 3D GLB 模型 + UDP 8001 发现）
 ├── firmware/                 # ESP32-C3 触控显示终端固件（ESP-IDF + LVGL 8.3.11 + CTest）
 └── firmware_stm32/           # STM32F407VET6 硬件健康监控副屏固件（Bare-metal + TinyUSB + FSMC）
 ```

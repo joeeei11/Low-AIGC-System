@@ -70,6 +70,8 @@
 {
   "ok": true,
   "boot_id": "b_1795709000_ab12",
+  "node_id": "nd_rk3576_a4e91c02",
+  "node_name": "泰山派 3M-RK3576",
   "engine_state": "ready",
   "n_ctx": 2048,
   "effective_context_tokens": 1024,
@@ -82,6 +84,7 @@
 }
 ```
 
+- `node_id` / `node_name` 为向后兼容扩展字段：`node_id` 持久化于 SQLite `settings` 表，用于移动工作台跨 IP 自动重连。
 - `effective_context_tokens` = min(`n_ctx`, `quality_window_tokens`)。
 - `/props` 读取失败、改用配置值等情况放在 `warnings` 中（字符串数组）。
 
@@ -242,6 +245,55 @@
 - 只清理 `completed` / `cancelled` / `failed` 任务的原文、分片原文与改写正文（`has_text` 置为 `false`），保留元数据与 Token 统计。
 - 不触碰 `queued` / `running` / `pausing` / `paused` 任务。
 - 响应：`{"ok": true, "cleared_jobs": 5}`
+
+### 1.10 `GET /api/system/metrics` — 节点只读硬件遥测
+
+供移动工作台 `设备` 标签页按需轮询（建议 2s 周期，仅停留在该页时轮询），复用 RK3576 系统采集逻辑；非 Linux 宿主优雅降级返回 `available: false`：
+
+```json
+{
+  "available": true,
+  "soc_temp_c": 51.8,
+  "npu_temp_c": 50.8,
+  "cpu_temp_c": 52.7,
+  "npu_freq_mhz": 950,
+  "npu_busy": false,
+  "cpu_load_pct": 24,
+  "mem_used_mb": 1842,
+  "mem_total_mb": 3890,
+  "wifi_rssi_dbm": -48,
+  "uptime_s": 14280,
+  "stm32_detected": true,
+  "stm32_port": "/dev/ttySTM32"
+}
+```
+
+---
+
+## 3. 局域网 UDP 广播发现协议（UDP 8001）
+
+用于移动工作台在局域网内零配置发现推理节点（推理节点可通过 `AIGC_DISCOVERY_ENABLED=false` 关闭，端口可通过 `AIGC_DISCOVERY_PORT` 配置，默认 `8001`）：
+
+- **探测请求帧（移动端向 `255.255.255.255:8001` 广播）**：
+
+  ```json
+  {"type": "aigc_discover", "version": 1}
+  ```
+
+- **响应帧（推理节点单播回复请求来源地址）**：
+
+  ```json
+  {
+    "type": "aigc_node",
+    "version": 1,
+    "node_id": "nd_rk3576_a4e91c02",
+    "node_name": "泰山派 3M-RK3576",
+    "http_port": 8000,
+    "node_ip": "192.168.1.50",
+    "engine_state": "ready",
+    "display_connected": true
+  }
+  ```
 
 ---
 

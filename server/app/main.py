@@ -13,9 +13,11 @@ from fastapi.staticfiles import StaticFiles
 
 from app.config import AppConfig
 from app.db import SQLiteRepository
+from app.discovery import UdpDiscoveryResponder
 from app.inference.base import InferenceEngine
 from app.inference.llamacpp import LlamaServerAdapter
 from app.inference.rkllm import RKLLMServerAdapter
+from app.metrics import SystemMetricsCollector
 from app.models import (
     ClearHistoryTextsResponse,
     CreateJobRequest,
@@ -30,6 +32,7 @@ from app.models import (
     SetModeResponse,
     SnapshotResponse,
     StatsResponse,
+    SystemMetricsResponse,
 )
 from app.orchestrator import (
     EmptyTextError,
@@ -95,14 +98,26 @@ def create_app(
             job_state_throttle_s=cfg.display_job_state_throttle_s,
         )
 
+    metrics_collector = SystemMetricsCollector(stm32_port=cfg.stm32_serial_port)
+    discovery_responder: UdpDiscoveryResponder | None = None
+    if cfg.discovery_enabled:
+        discovery_responder = UdpDiscoveryResponder(
+            port=cfg.discovery_port,
+            payload_provider=orchestrator.get_discovery_payload,
+        )
+
     @asynccontextmanager
     async def lifespan(application: FastAPI) -> AsyncIterator[None]:
         await orchestrator.start()
         if display_link is not None:
             await display_link.start()
+        if discovery_responder is not None:
+            await discovery_responder.start()
         try:
             yield
         finally:
+            if discovery_responder is not None:
+                await discovery_responder.stop()
             if display_link is not None:
                 await display_link.stop()
             await orchestrator.stop()
@@ -117,11 +132,17 @@ def create_app(
     application.state.config = cfg
     application.state.orchestrator = orchestrator
     application.state.display_link = display_link
+    application.state.discovery_responder = discovery_responder
+    application.state.metrics_collector = metrics_collector
     application.state.allowlist = allowlist
 
     @application.get("/api/health", response_model=HealthResponse)
     async def get_health() -> HealthResponse:
         return await orchestrator.get_health()
+
+    @application.get("/api/system/metrics", response_model=SystemMetricsResponse)
+    async def get_system_metrics() -> SystemMetricsResponse:
+        return SystemMetricsResponse(**metrics_collector.collect())
 
     @application.get("/api/snapshot", response_model=SnapshotResponse)
     async def get_snapshot() -> SnapshotResponse:

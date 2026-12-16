@@ -16,7 +16,7 @@ venv/
 *.db-wal
 *.db-shm
 *.sqlite3
-models/
+/models/
 data/
 .worktrees/
 
@@ -31,9 +31,18 @@ firmware/host_tests/*.exe
 firmware_stm32/build/
 firmware_stm32/third_party/
 
+# Flutter / Android 构建产物
+mobile/build/
+mobile/.dart_tool/
+mobile/android/.gradle/
+mobile/android/local.properties
+
 # IDE & OS
 .vscode/
 .idea/
 .DS_Store
 Thumbs.db
 *.log
+
+# Portfolio showcase assets
+portfolio/

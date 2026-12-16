@@ -212,6 +212,8 @@ class StatsResponse(BaseModel):
 class HealthResponse(BaseModel):
     ok: bool
     boot_id: str
+    node_id: str | None = None
+    node_name: str | None = None
     engine_state: EngineState
     n_ctx: int
     effective_context_tokens: int
@@ -221,6 +223,22 @@ class HealthResponse(BaseModel):
     node_ip: str
     default_mode: RewriteMode
     warnings: list[str] = Field(default_factory=list)
+
+
+class SystemMetricsResponse(BaseModel):
+    available: bool
+    soc_temp_c: float = 0.0
+    npu_temp_c: float = 0.0
+    cpu_temp_c: float = 0.0
+    npu_freq_mhz: int = 0
+    npu_busy: bool = False
+    cpu_load_pct: int = 0
+    mem_used_mb: int = 0
+    mem_total_mb: int = 0
+    wifi_rssi_dbm: int = 0
+    uptime_s: int = 0
+    stm32_detected: bool = False
+    stm32_port: str = "/dev/ttySTM32"
 
 
 class SnapshotData(BaseModel):

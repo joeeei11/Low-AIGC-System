@@ -240,6 +240,7 @@ class Orchestrator:
         self._display_connected: bool = config.display_connected
         self._display_transport: str = config.display_transport
         self._node_ip: str = config.node_ip
+        self._node_id: str | None = None
 
         self._job_available = asyncio.Event()
         self._worker_task: asyncio.Task[None] | None = None
@@ -250,6 +251,7 @@ class Orchestrator:
 
     async def start(self) -> None:
         self.repo.initialize()
+        self._node_id = self.repo.get_or_create_node_id()
         status = await self.budget_manager.refresh_status()
         self._engine_state = status.engine_state
         self._stopping = False
@@ -459,6 +461,24 @@ class Orchestrator:
         )
         return True
 
+    @property
+    def node_id(self) -> str:
+        if self._node_id is None:
+            self._node_id = self.repo.get_or_create_node_id()
+        return self._node_id
+
+    def get_discovery_payload(self) -> dict[str, Any]:
+        return {
+            "type": "aigc_node",
+            "version": 1,
+            "node_id": self.node_id,
+            "node_name": self.config.node_name,
+            "http_port": self.config.http_port,
+            "node_ip": self._node_ip,
+            "engine_state": self._engine_state.value,
+            "display_connected": self._display_connected,
+        }
+
     # --- Public query APIs ---
 
     async def get_health(self) -> HealthResponse:
@@ -468,6 +488,8 @@ class Orchestrator:
             return HealthResponse(
                 ok=True,
                 boot_id=self.event_hub.boot_id,
+                node_id=self.node_id,
+                node_name=self.config.node_name,
                 engine_state=status.engine_state,
                 n_ctx=status.n_ctx,
                 effective_context_tokens=status.effective_context_tokens,

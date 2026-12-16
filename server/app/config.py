@@ -22,6 +22,8 @@ class AppConfig:
 
     db_path: str = "data/rewriter.db"
     node_ip: str = "127.0.0.1"
+    node_name: str = "泰山派 3M-RK3576"
+    http_port: int = 8000
     default_mode: str = "standard"
 
     # Context budget defaults (spec.md Section 2)
@@ -76,6 +78,11 @@ class AppConfig:
     display_connected: bool = False
     web_dir: str | None = None
 
+    # LAN discovery & hardware telemetry (ADR-0005)
+    discovery_enabled: bool = True
+    discovery_port: int = 8001
+    stm32_serial_port: str = "/dev/ttySTM32"
+
     def __post_init__(self) -> None:
         self.max_pending_jobs = max(0, self.max_pending_jobs)
         self.max_finished_jobs = max(0, self.max_finished_jobs)
@@ -107,6 +114,12 @@ class AppConfig:
             if allowed_env is not None
             else list(defaults.allowed_networks)
         )
+        discovery_env = os.getenv("AIGC_DISCOVERY_ENABLED")
+        discovery_enabled = (
+            discovery_env.strip().lower() in ("1", "true", "yes", "on")
+            if discovery_env is not None
+            else defaults.discovery_enabled
+        )
         inter_timeout_raw = os.getenv(
             "AIGC_INTER_TOKEN_TIMEOUT_S",
             os.getenv("AIGC_IDLE_TOKEN_TIMEOUT_S", str(defaults.inter_token_timeout_s)),
@@ -114,6 +127,8 @@ class AppConfig:
         return cls(
             db_path=os.getenv("AIGC_DB_PATH", defaults.db_path),
             node_ip=os.getenv("AIGC_NODE_IP", defaults.node_ip),
+            node_name=os.getenv("AIGC_NODE_NAME", defaults.node_name),
+            http_port=int(os.getenv("AIGC_HTTP_PORT", str(defaults.http_port))),
             default_mode=os.getenv("AIGC_DEFAULT_MODE", defaults.default_mode),
             n_ctx=int(os.getenv("AIGC_N_CTX", str(defaults.n_ctx))),
             quality_window_tokens=int(
@@ -185,4 +200,11 @@ class AppConfig:
                 os.getenv("AIGC_DISPLAY_BAUDRATE", str(defaults.display_baudrate))
             ),
             web_dir=os.getenv("AIGC_WEB_DIR", defaults.web_dir),
+            discovery_enabled=discovery_enabled,
+            discovery_port=int(
+                os.getenv("AIGC_DISCOVERY_PORT", str(defaults.discovery_port))
+            ),
+            stm32_serial_port=os.getenv(
+                "AIGC_TELEMETRY_SERIAL_PORT", defaults.stm32_serial_port
+            ),
         )

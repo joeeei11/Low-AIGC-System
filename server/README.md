@@ -12,6 +12,8 @@
 - `app/arbitrator.py`：改写任务状态迁移表与优先级纯裁决模块（终态不可逆、`cancel` 优先于 `pause`、末片完成优先于 `pausing`、幂等与启动恢复规则）；
 - `app/quality.py`：改写质量警告检测（`number`、`date`、`latin`、`quoted`、`low_change`，只提示不触发重试）；
 - `app/security.py`：基于 `security.allowed_networks` 的 CIDR 网段来源校验中间件（非允许来源 HTTP 返回 `403`、WS 以 `1008` 拒绝）；
+- `app/metrics.py`：共享只读 RK3576 硬件遥测采集模块（供 `GET /api/system/metrics` 与 `scripts/telemetry_daemon.py` 复用，非 Linux 环境优雅返回 `available: false`）；
+- `app/discovery.py`：内置 UDP 8001 局域网广播发现响应器（接入 FastAPI `lifespan`，响应移动工作台 `aigc_discover` 探测帧并返回持久化的 `node_id`）；
 - `app/orchestrator.py`：任务编排、唯一单异步状态锁仲裁入口、首字/字间超时失败与空输出/截断单次重试、队列容量与历史隐私裁剪（`DELETE /api/history/texts`）、Worker 4 检查点 `control_version` 核对、启动断点恢复、默认改写模式切换、3 秒滑窗实时速度估算与真实 Token 平均速度统计；
 - `tests/`：端到端与脚本契约自动化测试（Testing Seam 1，含 `test_baseline_e2e.py`、`test_context_budget_e2e.py`、`test_llama_adapter_e2e.py`、`test_arbitration_recovery_e2e.py`、`test_governance_retry_quality_e2e.py`、`test_display_link_e2e.py`、`test_web_workbench.py`、`test_speed_and_segmenter.py`、`test_deploy_scripts.py`）；
 - `scripts/`：RK3576 板端环境核查、模型下载、`llama-server` 绑核启动、单 Worker 编排服务启动与 `udev` 规则模板。
@@ -47,6 +49,11 @@
 | `AIGC_N_CTX` | `2048` | `/props` 不可用时的上下文窗口兜底值 |
 | `AIGC_CONTEXT_ANCHOR_ENABLED` | `false` | 可选上文锚点开关（默认关闭，待 30–50 篇样本抽检决定） |
 | `AIGC_WEB_DIR` | 仓库根下 `web/` | 自定义工作台静态文件目录 |
+| `AIGC_NODE_NAME` | `泰山派 3M-RK3576` | 返回给移动工作台与 UDP 发现帧的设备名称 |
+| `AIGC_HTTP_PORT` | `8000` | 写入 UDP 发现响应帧的 HTTP 端口 |
+| `AIGC_DISCOVERY_ENABLED` | `true` | 是否启用内置 UDP 局域网广播发现响应器 |
+| `AIGC_DISCOVERY_PORT` | `8001` | UDP 广播发现监听端口 |
+| `AIGC_TELEMETRY_SERIAL_PORT` | `/dev/ttySTM32` | STM32 遥测串口路径（用于 `/api/system/metrics` 检测 `stm32_detected`） |
 
 ## 本地运行与测试
 

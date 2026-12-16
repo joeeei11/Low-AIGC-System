@@ -1,0 +1,66 @@
+import 'package:aigcwriter_mobile/main.dart';
+import 'package:aigcwriter_mobile/models/api_models.dart';
+import 'package:aigcwriter_mobile/state/app_controller.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+void main() {
+  testWidgets('Onboarding Step 1 renders TaishanPi 3M 3D viewport',
+      (WidgetTester tester) async {
+    final controller = AppController(enablePlatformBridge: false);
+    controller.discoveredNodes = const [
+      DiscoveredNode(
+        nodeId: 'nd_rk3576_test01',
+        nodeName: '泰山派 3M-RK3576',
+        host: '192.168.1.50',
+        httpPort: 8000,
+        engineState: 'ready',
+        displayConnected: true,
+      ),
+    ];
+
+    await tester.pumpWidget(
+      AigcWriterMobileApp(controller: controller, disable3DWebView: true),
+    );
+    await tester.pump();
+
+    expect(find.text('连接泰山派 3M'), findsOneWidget);
+    expect(find.text('360° 自由视角'), findsOneWidget);
+    expect(find.text('连接设备'), findsOneWidget);
+    expect(find.text('手动输入 IP'), findsOneWidget);
+
+    controller.dispose();
+  });
+
+  testWidgets('Workbench shows skippable STM32 modal and switches 3 tabs',
+      (WidgetTester tester) async {
+    final controller = AppController(enablePlatformBridge: false);
+    controller.enterWorkbench(showStm32Prompt: true);
+
+    await tester.pumpWidget(
+      AigcWriterMobileApp(controller: controller, disable3DWebView: true),
+    );
+    await tester.pumpAndSettle();
+
+    // Step 3 STM32 modal dialog (no image, skippable)
+    expect(find.text('连接 STM32 遥测屏'), findsOneWidget);
+    expect(find.text('STM32F407'), findsOneWidget);
+    expect(find.text('跳过'), findsOneWidget);
+
+    await tester.tap(find.text('跳过'));
+    await tester.pumpAndSettle();
+    expect(find.text('连接 STM32 遥测屏'), findsNothing);
+
+    // Switch to Queue tab & Device tab via Floating Dock
+    await tester.tap(find.byIcon(Icons.format_list_bulleted_rounded));
+    await tester.pumpAndSettle();
+    expect(find.text('队列'), findsOneWidget);
+
+    await tester.tap(find.byIcon(Icons.memory_rounded));
+    await tester.pumpAndSettle();
+    expect(find.text('设备'), findsOneWidget);
+    expect(find.text('默认改写模式'), findsOneWidget);
+
+    controller.dispose();
+  });
+}

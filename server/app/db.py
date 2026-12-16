@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import secrets
 import sqlite3
 import time
 from collections.abc import Callable, Sequence
@@ -307,6 +308,32 @@ class SQLiteRepository:
                 (mode.value,),
             )
             conn.execute("COMMIT;")
+        except Exception:
+            if conn.in_transaction:
+                conn.execute("ROLLBACK;")
+            raise
+
+    def get_or_create_node_id(self) -> str:
+        """Return persistent node_id from SQLite settings, generating one on first run."""
+        row = self.conn.execute(
+            "SELECT value FROM settings WHERE key = 'node_id';"
+        ).fetchone()
+        if row is not None and str(row["value"]).strip():
+            return str(row["value"]).strip()
+
+        new_id = f"nd_rk3576_{secrets.token_hex(4)}"
+        conn = self.conn
+        conn.execute("BEGIN IMMEDIATE;")
+        try:
+            conn.execute(
+                "INSERT OR IGNORE INTO settings (key, value) VALUES ('node_id', ?);",
+                (new_id,),
+            )
+            row = conn.execute(
+                "SELECT value FROM settings WHERE key = 'node_id';"
+            ).fetchone()
+            conn.execute("COMMIT;")
+            return str(row["value"]).strip() if row is not None else new_id
         except Exception:
             if conn.in_transaction:
                 conn.execute("ROLLBACK;")
