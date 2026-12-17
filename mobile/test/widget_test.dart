@@ -2,6 +2,7 @@ import 'package:aigcwriter_mobile/main.dart';
 import 'package:aigcwriter_mobile/models/api_models.dart';
 import 'package:aigcwriter_mobile/state/app_controller.dart';
 import 'package:aigcwriter_mobile/utils/text_diff.dart';
+import 'package:aigcwriter_mobile/widgets/cross_screen_flight.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -82,5 +83,30 @@ void main() {
         .join();
     expect(delText, '显著提升了');
     expect(addText, '可稳定跑出');
+  });
+
+  testWidgets('CrossScreenFlightOverlay plays outbound and clears on finish',
+      (WidgetTester tester) async {
+    final controller = AppController(enablePlatformBridge: false);
+    controller.enterWorkbench(showStm32Prompt: false);
+
+    await tester.pumpWidget(
+      AigcWriterMobileApp(controller: controller, disable3DWebView: true),
+    );
+    await tester.pump();
+
+    controller.triggerFlight(
+      direction: FlightDirection.outbound,
+      title: '发送至桌面算力',
+      subtitle: '标准降AI · 286 字',
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 250));
+    expect(find.text('发送至桌面算力'), findsOneWidget);
+
+    await tester.pumpAndSettle();
+    expect(controller.activeFlight, isNull);
+
+    controller.dispose();
   });
 }

@@ -7,15 +7,27 @@
 #define TELEM_HISTORY_LEN  60U
 #define TELEM_OFFLINE_MS   5000U
 
+typedef enum {
+    PWR_ECO = 0,
+    PWR_BALANCED = 1,
+    PWR_PERFORMANCE = 2,
+} power_profile_t;
+
 typedef struct {
     bool     online;
     uint32_t last_rx_ms;
 
-    /* Temperatures in tenths of degC (e.g. 518 = 51.8 C) */
+    /* Target temperatures in tenths of degC (e.g. 518 = 51.8 C) */
     int16_t  soc_c10;
     int16_t  npu_c10;
     int16_t  a72_c10;
     int16_t  max_soc_c10;
+
+    /* FPU-smoothed display values for 30 Hz fluid interpolation */
+    float    smooth_soc_c10;
+    float    smooth_cpu_pct;
+    float    smooth_ram_pct;
+    bool     smooth_inited;
 
     /* Compute & memory */
     uint16_t npu_mhz;
@@ -23,6 +35,12 @@ typedef struct {
     uint8_t  cpu_pct;
     uint16_t ram_used_mb;
     uint16_t ram_tot_mb;
+    power_profile_t power_profile;
+
+    /* Physical privacy wipe feedback */
+    uint16_t wipe_cleared_jobs;
+    bool     wipe_ack_ok;
+    uint32_t wipe_banner_until_ms;
 
     /* Services & network */
     bool     rkllm_ok;
@@ -41,6 +59,8 @@ typedef struct {
 void telemetry_init(telemetry_state_t *st);
 bool telemetry_feed_line(telemetry_state_t *st, const char *line, uint32_t now_ms);
 bool telemetry_tick_offline(telemetry_state_t *st, uint32_t now_ms);
+bool telemetry_step_smooth(telemetry_state_t *st);
 void telemetry_reset_max(telemetry_state_t *st);
+const char *telemetry_power_name(power_profile_t p);
 
 #endif /* TELEMETRY_H_ */

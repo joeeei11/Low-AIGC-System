@@ -9,6 +9,7 @@ import '../models/api_models.dart';
 import '../services/discovery_service.dart';
 import '../services/native_bridge.dart';
 import '../services/node_client.dart';
+import '../widgets/cross_screen_flight.dart';
 
 class AppController extends ChangeNotifier {
   static const _prefNodeId = 'last_node_id';
@@ -66,6 +67,12 @@ class AppController extends ChangeNotifier {
   JobDetail? reviewDetail;
   int selectedSegIndex = 0;
   bool segmentActionBusy = false;
+
+  // P1-2: Cross-screen document flight state
+  FlightEvent? activeFlight;
+  int _flightSeq = 0;
+  String? _lastTrackedActiveJobId;
+  String? _lastInboundFlightJobId;
 
   Future<void> init() async {
     final prefs = await SharedPreferences.getInstance();
@@ -184,6 +191,27 @@ class AppController extends ChangeNotifier {
 
   void clearToast() {
     toastMessage = null;
+    notifyListeners();
+  }
+
+  void triggerFlight({
+    required FlightDirection direction,
+    required String title,
+    required String subtitle,
+  }) {
+    _flightSeq++;
+    activeFlight = FlightEvent(
+      id: _flightSeq,
+      direction: direction,
+      title: title,
+      subtitle: subtitle,
+    );
+    notifyListeners();
+  }
+
+  void clearFlight() {
+    if (activeFlight == null) return;
+    activeFlight = null;
     notifyListeners();
   }
 
@@ -312,6 +340,11 @@ class AppController extends ChangeNotifier {
       lastSubmittedSource = text;
       liveWarnings = const [];
       sourceExpanded = false;
+      triggerFlight(
+        direction: FlightDirection.outbound,
+        title: '发送至桌面算力',
+        subtitle: '${modeLabel(selectedMode)} · ${text.length} 字',
+      );
       await client.createJob(text: text, mode: selectedMode);
       notifyListeners();
     } catch (e) {
@@ -562,7 +595,24 @@ class AppController extends ChangeNotifier {
     final client = _client;
     if (client == null) return;
     try {
+      final prevActiveId = snapshot.activeJob?.jobId ?? _lastTrackedActiveJobId;
       snapshot = await client.getSnapshot();
+      if (snapshot.activeJob != null) {
+        _lastTrackedActiveJobId = snapshot.activeJob!.jobId;
+      } else if (prevActiveId != null &&
+          prevActiveId != _lastInboundFlightJobId &&
+          snapshot.recentJobs.isNotEmpty) {
+        final done = snapshot.recentJobs.first;
+        if (done.jobId == prevActiveId && done.status == 'completed') {
+          _lastInboundFlightJobId = done.jobId;
+          triggerFlight(
+            direction: FlightDirection.inbound,
+            title: '改写文稿已送回',
+            subtitle:
+                '${done.avgTokPerSec.toStringAsFixed(1)} t/s · ${done.outputChars} 字',
+          );
+        }
+      }
       _syncNotification();
       notifyListeners();
     } catch (_) {}

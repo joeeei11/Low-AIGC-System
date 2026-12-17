@@ -74,6 +74,150 @@ static void on_nav_btn_clicked(lv_event_t *e) {
     }
 }
 
+/* P1-1 / P1-2: Desktop Pet mood states */
+enum {
+    PET_MOOD_SLEEP = 0,
+    PET_MOOD_IDLE = 1,
+    PET_MOOD_CATCH = 2,
+    PET_MOOD_THINK = 3,
+    PET_MOOD_TYPING = 4,
+    PET_MOOD_WAIT = 5,
+    PET_MOOD_DONE = 6,
+    PET_MOOD_ALERT = 7,
+};
+
+static void pet_update_visual(display_ui_t *ui) {
+    uint32_t t;
+    uint8_t mood;
+    lv_color_t border_col = UI_COLOR_BORDER;
+    lv_color_t eye_col = UI_COLOR_TEXT;
+    lv_coord_t eye_w = 14;
+    lv_coord_t eye_h = 20;
+    lv_coord_t eye_dx = 0;
+    lv_coord_t eye_dy = 0;
+
+    if (ui == NULL || ui->pet_face == NULL) {
+        return;
+    }
+
+    t = ui->pet_tick++;
+    mood = ui->pet_mood;
+
+    if (ui->pet_poke_ticks > 0u) {
+        ui->pet_poke_ticks--;
+        border_col = UI_COLOR_ACCENT;
+        eye_col = UI_COLOR_ACCENT;
+        eye_w = 18;
+        eye_h = 7;
+        eye_dy = -3;
+        lv_obj_add_flag(ui->pet_doc_badge, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_add_flag(ui->pet_accent_bar, LV_OBJ_FLAG_HIDDEN);
+    } else if (ui->pet_catch_ticks > 0u) {
+        /* Cross-screen document drop-in catch animation */
+        lv_coord_t drop_y = (lv_coord_t)(24 - (int)ui->pet_catch_ticks * 2);
+        if (drop_y < 2) {
+            drop_y = 2;
+        }
+        ui->pet_catch_ticks--;
+        border_col = UI_COLOR_ACCENT;
+        eye_col = UI_COLOR_TEXT;
+        eye_w = 18;
+        eye_h = 18;
+        eye_dy = -4;
+        lv_obj_clear_flag(ui->pet_doc_badge, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_set_pos(ui->pet_doc_badge, 43, drop_y);
+        lv_obj_add_flag(ui->pet_accent_bar, LV_OBJ_FLAG_HIDDEN);
+    } else {
+        lv_obj_add_flag(ui->pet_doc_badge, LV_OBJ_FLAG_HIDDEN);
+        switch (mood) {
+            case PET_MOOD_TYPING: {
+                lv_coord_t bar_x = (lv_coord_t)(24 + (int)((t % 4u) * 10u));
+                border_col = UI_COLOR_ACCENT;
+                eye_col = UI_COLOR_TEXT;
+                eye_w = 13;
+                eye_h = (t % 14u == 0u) ? 4 : 18;
+                eye_dx = ((t % 6u) < 3u) ? -2 : 2;
+                eye_dy = 2;
+                lv_obj_clear_flag(ui->pet_accent_bar, LV_OBJ_FLAG_HIDDEN);
+                lv_obj_set_style_bg_color(ui->pet_accent_bar, UI_COLOR_ACCENT, 0);
+                lv_obj_set_pos(ui->pet_accent_bar, bar_x, 58);
+                break;
+            }
+            case PET_MOOD_THINK:
+                border_col = UI_COLOR_ACCENT;
+                eye_col = UI_COLOR_ACCENT;
+                eye_w = 14;
+                eye_h = 16;
+                eye_dx = ((t / 4u) % 2u == 0u) ? 4 : -4;
+                eye_dy = -4;
+                lv_obj_add_flag(ui->pet_accent_bar, LV_OBJ_FLAG_HIDDEN);
+                break;
+            case PET_MOOD_WAIT:
+                border_col = UI_COLOR_AMBER;
+                eye_col = UI_COLOR_AMBER;
+                eye_w = 18;
+                eye_h = 6;
+                lv_obj_add_flag(ui->pet_accent_bar, LV_OBJ_FLAG_HIDDEN);
+                break;
+            case PET_MOOD_DONE:
+                border_col = UI_COLOR_GREEN;
+                eye_col = UI_COLOR_GREEN;
+                eye_w = 18;
+                eye_h = 7;
+                eye_dy = ((t % 6u) < 3u) ? -3 : -1;
+                lv_obj_clear_flag(ui->pet_accent_bar, LV_OBJ_FLAG_HIDDEN);
+                lv_obj_set_style_bg_color(ui->pet_accent_bar, UI_COLOR_GREEN, 0);
+                lv_obj_set_pos(ui->pet_accent_bar, 38, 58);
+                break;
+            case PET_MOOD_ALERT:
+                border_col = UI_COLOR_RED;
+                eye_col = UI_COLOR_RED;
+                eye_w = 16;
+                eye_h = (t % 4u < 2u) ? 16 : 6;
+                lv_obj_add_flag(ui->pet_accent_bar, LV_OBJ_FLAG_HIDDEN);
+                break;
+            case PET_MOOD_SLEEP:
+                border_col = UI_COLOR_OFFLINE;
+                eye_col = UI_COLOR_MUTED;
+                eye_w = 18;
+                eye_h = 3;
+                eye_dy = 3;
+                lv_obj_add_flag(ui->pet_accent_bar, LV_OBJ_FLAG_HIDDEN);
+                break;
+            case PET_MOOD_IDLE:
+            default:
+                border_col = UI_COLOR_BORDER;
+                eye_col = UI_COLOR_TEXT;
+                eye_w = 14;
+                eye_h = (t % 22u == 0u) ? 3 : 18;
+                eye_dx = ((t / 12u) % 3u == 1u) ? 3 : (((t / 12u) % 3u == 2u) ? -3 : 0);
+                lv_obj_add_flag(ui->pet_accent_bar, LV_OBJ_FLAG_HIDDEN);
+                break;
+        }
+    }
+
+    lv_obj_set_style_border_color(ui->pet_face, border_col, 0);
+    lv_obj_set_size(ui->pet_eye_l, eye_w, eye_h);
+    lv_obj_set_size(ui->pet_eye_r, eye_w, eye_h);
+    lv_obj_set_style_bg_color(ui->pet_eye_l, eye_col, 0);
+    lv_obj_set_style_bg_color(ui->pet_eye_r, eye_col, 0);
+    lv_obj_align(ui->pet_eye_l, LV_ALIGN_CENTER, (lv_coord_t)(-20 + eye_dx), eye_dy);
+    lv_obj_align(ui->pet_eye_r, LV_ALIGN_CENTER, (lv_coord_t)(20 + eye_dx), eye_dy);
+}
+
+static void on_pet_timer(lv_timer_t *timer) {
+    display_ui_t *ui = (display_ui_t *)timer->user_data;
+    pet_update_visual(ui);
+}
+
+static void on_pet_poked(lv_event_t *e) {
+    display_ui_t *ui = (display_ui_t *)lv_event_get_user_data(e);
+    if (ui != NULL) {
+        ui->pet_poke_ticks = 7u; /* ~840ms happy poke reaction */
+        pet_update_visual(ui);
+    }
+}
+
 static void on_pause_resume_clicked(lv_event_t *e) {
     display_ui_t *ui = (display_ui_t *)lv_event_get_user_data(e);
     if (ui != NULL && ui->on_cmd != NULL) {
@@ -220,35 +364,81 @@ static void build_page_status(display_ui_t *ui) {
                                     &ui->job_mode_label);
     lv_obj_align(ui->job_mode_pill, LV_ALIGN_TOP_RIGHT, 0, -2);
 
-    /* Hero metric row: 36px bold percentage (left) + segment & queue (right) */
+    /* Hero Pet + Compact Telemetry Row (y=28..104) */
+    ui->pet_face = lv_obj_create(ui->status_card);
+    lv_obj_set_size(ui->pet_face, 108, 72);
+    lv_obj_align(ui->pet_face, LV_ALIGN_TOP_LEFT, 0, 28);
+    lv_obj_set_style_bg_color(ui->pet_face, UI_COLOR_ELEVATED, 0);
+    lv_obj_set_style_border_color(ui->pet_face, UI_COLOR_BORDER, 0);
+    lv_obj_set_style_border_width(ui->pet_face, 2, 0);
+    lv_obj_set_style_radius(ui->pet_face, 18, 0);
+    lv_obj_set_style_pad_all(ui->pet_face, 0, 0);
+    lv_obj_set_style_shadow_width(ui->pet_face, 0, 0);
+    lv_obj_clear_flag(ui->pet_face, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_flag(ui->pet_face, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_event_cb(ui->pet_face, on_pet_poked, LV_EVENT_CLICKED, ui);
+
+    ui->pet_eye_l = lv_obj_create(ui->pet_face);
+    lv_obj_set_size(ui->pet_eye_l, 14, 18);
+    lv_obj_set_style_radius(ui->pet_eye_l, 6, 0);
+    lv_obj_set_style_bg_color(ui->pet_eye_l, UI_COLOR_TEXT, 0);
+    lv_obj_set_style_border_width(ui->pet_eye_l, 0, 0);
+    lv_obj_clear_flag(ui->pet_eye_l, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_align(ui->pet_eye_l, LV_ALIGN_CENTER, -20, 0);
+
+    ui->pet_eye_r = lv_obj_create(ui->pet_face);
+    lv_obj_set_size(ui->pet_eye_r, 14, 18);
+    lv_obj_set_style_radius(ui->pet_eye_r, 6, 0);
+    lv_obj_set_style_bg_color(ui->pet_eye_r, UI_COLOR_TEXT, 0);
+    lv_obj_set_style_border_width(ui->pet_eye_r, 0, 0);
+    lv_obj_clear_flag(ui->pet_eye_r, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_align(ui->pet_eye_r, LV_ALIGN_CENTER, 20, 0);
+
+    ui->pet_accent_bar = lv_obj_create(ui->pet_face);
+    lv_obj_set_size(ui->pet_accent_bar, 26, 4);
+    lv_obj_set_style_radius(ui->pet_accent_bar, 2, 0);
+    lv_obj_set_style_bg_color(ui->pet_accent_bar, UI_COLOR_ACCENT, 0);
+    lv_obj_set_style_border_width(ui->pet_accent_bar, 0, 0);
+    lv_obj_clear_flag(ui->pet_accent_bar, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_flag(ui->pet_accent_bar, LV_OBJ_FLAG_HIDDEN);
+
+    ui->pet_doc_badge = lv_obj_create(ui->pet_face);
+    lv_obj_set_size(ui->pet_doc_badge, 22, 16);
+    lv_obj_set_style_radius(ui->pet_doc_badge, 4, 0);
+    lv_obj_set_style_bg_color(ui->pet_doc_badge, UI_COLOR_TEXT, 0);
+    lv_obj_set_style_border_width(ui->pet_doc_badge, 0, 0);
+    lv_obj_clear_flag(ui->pet_doc_badge, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_flag(ui->pet_doc_badge, LV_OBJ_FLAG_HIDDEN);
+
+    /* Right side compact telemetry next to pet face */
     ui->pct_label = lv_label_create(ui->status_card);
     lv_label_set_text(ui->pct_label, "0%");
-#if defined(LV_FONT_MONTSERRAT_36) && LV_FONT_MONTSERRAT_36
-    lv_obj_set_style_text_font(ui->pct_label, &lv_font_montserrat_36, 0);
+#if defined(LV_FONT_MONTSERRAT_22) && LV_FONT_MONTSERRAT_22
+    lv_obj_set_style_text_font(ui->pct_label, &lv_font_montserrat_22, 0);
 #endif
     lv_obj_set_style_text_color(ui->pct_label, UI_COLOR_TEXT, 0);
-    lv_obj_align(ui->pct_label, LV_ALIGN_TOP_LEFT, 0, 40);
+    lv_obj_align(ui->pct_label, LV_ALIGN_TOP_RIGHT, 0, 30);
 
     ui->segment_label = lv_label_create(ui->status_card);
     lv_label_set_text(ui->segment_label, "0/0");
     lv_obj_set_style_text_color(ui->segment_label, UI_COLOR_TEXT, 0);
-    lv_obj_align(ui->segment_label, LV_ALIGN_TOP_RIGHT, 0, 42);
+    lv_obj_align(ui->segment_label, LV_ALIGN_TOP_RIGHT, 0, 58);
 
     ui->queue_label = lv_label_create(ui->status_card);
     lv_label_set_text(ui->queue_label, "排队 0");
     lv_obj_set_style_text_color(ui->queue_label, UI_COLOR_MUTED, 0);
-    lv_obj_align(ui->queue_label, LV_ALIGN_TOP_RIGHT, 0, 64);
+    lv_obj_align(ui->queue_label, LV_ALIGN_TOP_RIGHT, 0, 78);
 
     /* Thick rounded progress bar */
     ui->progress_bar = lv_bar_create(ui->status_card);
-    lv_obj_set_size(ui->progress_bar, 192, 10);
+    lv_obj_set_size(ui->progress_bar, 192, 8);
     lv_bar_set_range(ui->progress_bar, 0, 100);
     lv_bar_set_value(ui->progress_bar, 0, LV_ANIM_OFF);
     lv_obj_set_style_bg_color(ui->progress_bar, UI_COLOR_ELEVATED, LV_PART_MAIN);
     lv_obj_set_style_bg_color(ui->progress_bar, UI_COLOR_ACCENT, LV_PART_INDICATOR);
-    lv_obj_set_style_radius(ui->progress_bar, 5, LV_PART_MAIN);
-    lv_obj_set_style_radius(ui->progress_bar, 5, LV_PART_INDICATOR);
-    lv_obj_align(ui->progress_bar, LV_ALIGN_TOP_MID, 0, 96);
+    lv_obj_set_style_radius(ui->progress_bar, 4, LV_PART_MAIN);
+    lv_obj_set_style_radius(ui->progress_bar, 4, LV_PART_INDICATOR);
+    lv_obj_align(ui->progress_bar, LV_ALIGN_TOP_MID, 0, 108);
 
     /* Bottom speed row */
     lv_obj_t *speed_key = lv_label_create(ui->status_card);
@@ -553,6 +743,9 @@ void display_ui_init(display_ui_t *ui, display_ui_cmd_cb_t on_cmd, void *user_ct
     build_nav_bar(ui, scr);
 
     display_state_init(&init_state);
+    ui->prev_job_state = DISPLAY_JOB_IDLE;
+    ui->pet_mood = PET_MOOD_SLEEP;
+    ui->pet_timer = lv_timer_create(on_pet_timer, 120u, ui);
     display_ui_apply_state(ui, &init_state);
 }
 
@@ -574,6 +767,35 @@ void display_ui_apply_state(display_ui_t *ui, const display_state_t *state) {
                      vm.job_state == DISPLAY_JOB_PAUSING ||
                      vm.job_state == DISPLAY_JOB_PAUSED ||
                      vm.job_state == DISPLAY_JOB_QUEUED);
+
+    /* Update 8-state desktop pet mood from authoritative system state */
+    if (!vm.link_online) {
+        ui->pet_mood = PET_MOOD_SLEEP;
+    } else if (vm.engine_state == DISPLAY_ENGINE_ERROR ||
+               vm.job_state == DISPLAY_JOB_FAILED) {
+        ui->pet_mood = PET_MOOD_ALERT;
+    } else if (vm.job_state == DISPLAY_JOB_RUNNING) {
+        if (ui->prev_job_state == DISPLAY_JOB_IDLE ||
+            ui->prev_job_state == DISPLAY_JOB_COMPLETED ||
+            ui->prev_job_state == DISPLAY_JOB_CANCELLED) {
+            ui->pet_catch_ticks = 10u; /* ~1.2s cross-screen document catch */
+        }
+        ui->pet_mood = PET_MOOD_TYPING;
+    } else if (vm.job_state == DISPLAY_JOB_QUEUED) {
+        if (ui->prev_job_state == DISPLAY_JOB_IDLE) {
+            ui->pet_catch_ticks = 10u;
+        }
+        ui->pet_mood = PET_MOOD_THINK;
+    } else if (vm.job_state == DISPLAY_JOB_PAUSING ||
+               vm.job_state == DISPLAY_JOB_PAUSED) {
+        ui->pet_mood = PET_MOOD_WAIT;
+    } else if (vm.job_state == DISPLAY_JOB_COMPLETED) {
+        ui->pet_mood = PET_MOOD_DONE;
+    } else {
+        ui->pet_mood = PET_MOOD_IDLE;
+    }
+    ui->prev_job_state = vm.job_state;
+    pet_update_visual(ui);
 
     /* Page 1: Top bar link dot & engine pill */
     lv_label_set_text(ui->link_label, vm.link_text);

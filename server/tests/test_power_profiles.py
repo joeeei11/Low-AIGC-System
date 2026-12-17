@@ -37,3 +37,33 @@ def test_power_profile_get_put_and_persistence(tmp_path: Path) -> None:
         r2 = client2.get("/api/system/power")
         assert r2.status_code == 200
         assert r2.json()["profile"] == "eco"
+
+
+def test_stm32_bidirectional_k0_commands() -> None:
+    from scripts.telemetry_daemon import handle_stm32_command
+
+    calls: list[tuple[str, str, dict | None]] = []
+
+    def fake_http(method: str, path: str, body: dict | None):
+        calls.append((method, path, body))
+        if path == "/api/system/power":
+            return {"ok": True, "profile": body["profile"] if body else "balanced"}
+        if path == "/api/history/texts":
+            return {"ok": True, "cleared_jobs": 7}
+        return None
+
+    ack_pwr = handle_stm32_command(
+        '{"cmd":"set_power","profile":"performance"}',
+        http_fn=fake_http,
+    )
+    assert ack_pwr == {"ack": "set_power", "ok": 1, "profile": "performance"}
+
+    ack_wipe = handle_stm32_command('{"cmd":"wipe_history"}', http_fn=fake_http)
+    assert ack_wipe == {"ack": "wipe_history", "ok": 1, "cleared": 7}
+
+    ack_bad = handle_stm32_command(
+        '{"cmd":"set_power","profile":"turbo"}',
+        http_fn=fake_http,
+    )
+    assert ack_bad == {"ack": "set_power", "ok": 0, "profile": "turbo"}
+    assert len(calls) == 2

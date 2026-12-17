@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../state/app_controller.dart';
 import '../theme/app_theme.dart';
+import '../widgets/cross_screen_flight.dart';
 import '../widgets/floating_dock.dart';
 import '../widgets/stm32_prompt_dialog.dart';
 import 'device_tab.dart';
@@ -101,6 +102,13 @@ class _WorkbenchShellState extends State<WorkbenchShell> {
               hasActiveQueueBadge:
                   c.snapshot.activeJob != null || c.snapshot.queue.isNotEmpty,
               onSelect: c.setTab,
+            ),
+          ),
+          Positioned.fill(
+            child: CrossScreenFlightOverlay(
+              event: c.activeFlight,
+              isDark: c.isDark,
+              onFinished: c.clearFlight,
             ),
           ),
         ],

@@ -9,9 +9,13 @@
   - `CS1=PD7 (FSMC_NE1)`、`RS=PD11 (FSMC_A16)`、`RD=PD4`、`WR=PD5`、`D0..D15=PD/PE FSMC`；
   - `BL=PD12 (TIM4_CH1)` 20 kHz PWM 背光调节；`RST` 跟随系统 `NRST`；
 - **通信**：原生 `USB_OTG_FS`（`PA11/PA12`，关闭 VBUS 检测 `NOVBUSSENS`），同时兼容 `USART1 (PA9/PA10, 115200 8N1)`；
-- **交互**：
-  - `KEY K0 (PA0)`：短按循环调节背光（`100% → 50% → 20%`），长按 `≥ 1 s` 清零 `MAX` 最高温峰值；
-  - `LED2 (PA8)`：正常心跳慢闪，SoC `≥ 75°C` 告警快闪。
+- **交互（P1-3 物理中控闭环）**：
+  - `KEY K0 (PA0)`：
+    - **在线短按**（`35–350 ms`）：循环切换 RK3576 三档算力功耗（`ECO 500M` → `BAL 800M` → `PRF 950M`），通过 TinyUSB CDC 发送 `{"cmd":"set_power","profile":"..."}` 联动 `PUT /api/system/power`；
+    - **在线长按 2 秒**：屏幕切入红色 `PRIVACY WIPE` 长按确认进度条，满 2 秒发送 `{"cmd":"wipe_history"}` 触发 `DELETE /api/history/texts` 物理清除本地历史正文并回显清除篇数；
+    - **离线短按**：循环调节背光（`100% → 50% → 20%`），离线长按 `≥ 1 s` 清零 `MAX` 最高温峰值；
+  - `LED2 (PA8)`：正常心跳慢闪，SoC `≥ 75°C` 告警快闪；
+  - **高刷仪表**：30 Hz 硬件 FPU 平滑插值温度读数与 CPU/RAM 进度条。
 
 ## 构建与烧录（Windows PowerShell）
 
@@ -29,10 +33,16 @@
 .\firmware_stm32\flash.ps1 -SerialPort COM13
 ```
 
-## 遥测帧格式（1 Hz JSON-Lines）
+## 双向串口协议（JSON-Lines）
 
-由泰山派 `server/scripts/telemetry_daemon.py`（`aigc-telemetry.service`）通过 `/dev/ttySTM32` 每秒发送一行：
-
-```json
-{"soc":51.8,"a72":52.7,"npu":50.8,"npu_mhz":950,"npu_busy":1,"cpu":24,"ram_used":1820,"ram_tot":3890,"rkllm":1,"srv":1,"up":8100,"ip":"192.168.x.x","rssi":-48}
-```
+- **下行（RK3576 → STM32，1 Hz 遥测 + 命令回执）**：
+  ```json
+  {"soc":51.8,"a72":52.7,"npu":50.8,"npu_mhz":800,"npu_busy":1,"cpu":24,"ram_used":1820,"ram_tot":3890,"rkllm":1,"srv":1,"up":8100,"ip":"192.168.x.x","rssi":-48,"pwr":"balanced"}
+  {"ack":"set_power","ok":1,"profile":"performance"}
+  {"ack":"wipe_history","ok":1,"cleared":5}
+  ```
+- **上行（STM32 K0 → RK3576）**：
+  ```json
+  {"cmd":"set_power","profile":"eco"}
+  {"cmd":"wipe_history"}
+  ```

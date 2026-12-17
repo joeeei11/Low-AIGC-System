@@ -42,6 +42,20 @@ typedef struct {
     lv_obj_t *job_state_label;
     lv_obj_t *job_mode_pill;
     lv_obj_t *job_mode_label;
+
+    /* P1-1 / P1-2: Event-driven 8-state geometric desktop pet */
+    lv_obj_t *pet_face;
+    lv_obj_t *pet_eye_l;
+    lv_obj_t *pet_eye_r;
+    lv_obj_t *pet_accent_bar;
+    lv_obj_t *pet_doc_badge;
+    lv_timer_t *pet_timer;
+    uint32_t pet_tick;
+    uint8_t pet_mood;
+    uint8_t pet_poke_ticks;
+    uint8_t pet_catch_ticks;
+    display_job_state_t prev_job_state;
+
     lv_obj_t *progress_bar;
     lv_obj_t *segment_label;
     lv_obj_t *pct_label;

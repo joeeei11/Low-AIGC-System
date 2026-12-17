@@ -9,6 +9,7 @@ typedef enum {
     SCREEN_OFFLINE,
     SCREEN_ONLINE_NORMAL,
     SCREEN_ONLINE_ALERT,
+    SCREEN_WIPE_HOLD,
 } screen_mode_t;
 
 static screen_mode_t s_last_mode = SCREEN_NONE;
@@ -150,8 +151,33 @@ void ui_dashboard_init(void) {
     s_last_mode = SCREEN_NONE;
 }
 
-void ui_dashboard_render(const telemetry_state_t *st, uint8_t backlight_pct, bool force_full) {
+static void draw_wipe_hold_screen(uint8_t wipe_hold_pct, bool full_redraw) {
+    if (full_redraw) {
+        lcd_fill_screen(COL_BG);
+        lcd_fill_rect(18, 28, 284, 184, COL_CARD);
+        lcd_draw_rect(18, 28, 284, 184, COL_RED);
+        lcd_draw_rect(19, 29, 282, 182, COL_RED);
+        lcd_draw_string_center(160, 52, "PRIVACY WIPE", COL_RED, COL_CARD, 1);
+        lcd_draw_string_center(160, 80, "CLEAR HISTORY", COL_TEXT_PRI, COL_CARD, 2);
+        lcd_draw_string_center(160, 152, "Hold K0 2s to wipe local texts", COL_TEXT_SEC, COL_CARD, 1);
+        lcd_draw_string_center(160, 174, "DELETE /api/history/texts", COL_TEXT_MUTED, COL_CARD, 1);
+    }
+    lcd_draw_bar(48, 122, 224, 12, wipe_hold_pct, COL_RED, COL_DIVIDER);
+}
+
+void ui_dashboard_render(const telemetry_state_t *st,
+                         uint8_t backlight_pct,
+                         uint8_t wipe_hold_pct,
+                         uint32_t now_ms,
+                         bool force_full) {
     char buf[40];
+
+    if (wipe_hold_pct > 0U && st->online) {
+        bool full = force_full || (s_last_mode != SCREEN_WIPE_HOLD);
+        draw_wipe_hold_screen(wipe_hold_pct, full);
+        s_last_mode = SCREEN_WIPE_HOLD;
+        return;
+    }
 
     if (!st->online) {
         if (force_full || s_last_mode != SCREEN_OFFLINE) {
@@ -164,6 +190,12 @@ void ui_dashboard_render(const telemetry_state_t *st, uint8_t backlight_pct, boo
         return;
     }
 
+    int16_t disp_soc = st->smooth_inited ? (int16_t)(st->smooth_soc_c10 + 0.5f) : st->soc_c10;
+    uint8_t disp_cpu = st->smooth_inited ? (uint8_t)(st->smooth_cpu_pct + 0.5f) : st->cpu_pct;
+    if (disp_cpu > 100U) disp_cpu = 100U;
+    uint8_t disp_ram = st->smooth_inited ? (uint8_t)(st->smooth_ram_pct + 0.5f) : 0U;
+    if (disp_ram > 100U) disp_ram = 100U;
+
     bool is_alert = (st->soc_c10 >= 750);
     screen_mode_t target_mode = is_alert ? SCREEN_ONLINE_ALERT : SCREEN_ONLINE_NORMAL;
 
@@ -173,35 +205,38 @@ void ui_dashboard_render(const telemetry_state_t *st, uint8_t backlight_pct, boo
     }
 
     uint16_t thermal_bg = is_alert ? COL_RED_BG : COL_CARD;
-    uint16_t soc_col = temp_color(st->soc_c10);
+    uint16_t soc_col = temp_color(disp_soc);
 
-    /* Topbar: RKLLM & API pills + Uptime */
+    /* Topbar: RKLLM & API pills + Power Profile pill */
     uint16_t rkllm_bg = st->rkllm_ok ? COL_GREEN_BG : COL_RED_BG;
     uint16_t rkllm_fg = st->rkllm_ok ? COL_GREEN : COL_RED;
-    lcd_fill_rect(136, 5, 42, 16, rkllm_bg);
-    lcd_draw_rect(136, 5, 42, 16, rkllm_fg);
-    lcd_draw_string(142, 9, "RKLLM", rkllm_fg, rkllm_bg, 1);
+    lcd_fill_rect(126, 5, 42, 16, rkllm_bg);
+    lcd_draw_rect(126, 5, 42, 16, rkllm_fg);
+    lcd_draw_string(132, 9, "RKLLM", rkllm_fg, rkllm_bg, 1);
 
     uint16_t api_bg = st->srv_ok ? COL_GREEN_BG : COL_RED_BG;
     uint16_t api_fg = st->srv_ok ? COL_GREEN : COL_RED;
-    lcd_fill_rect(182, 5, 30, 16, api_bg);
-    lcd_draw_rect(182, 5, 30, 16, api_fg);
-    lcd_draw_string(188, 9, "API", api_fg, api_bg, 1);
+    lcd_fill_rect(172, 5, 30, 16, api_bg);
+    lcd_draw_rect(172, 5, 30, 16, api_fg);
+    lcd_draw_string(178, 9, "API", api_fg, api_bg, 1);
 
-    uint32_t hrs = st->uptime_s / 3600U;
-    uint32_t mins = (st->uptime_s % 3600U) / 60U;
-    snprintf(buf, sizeof(buf), "UP %02lu:%02lu", (unsigned long)hrs, (unsigned long)mins);
-    lcd_fill_rect(224, 7, 88, 12, COL_TOPBAR);
-    lcd_draw_string_right(312, 9, buf, COL_TEXT_SEC, COL_TOPBAR, 1);
+    const char *pwr_tag = (st->power_profile == PWR_ECO) ? "ECO 500M" :
+                          (st->power_profile == PWR_PERFORMANCE) ? "PRF 950M" : "BAL 800M";
+    uint16_t pwr_fg = (st->power_profile == PWR_ECO) ? COL_GREEN :
+                      (st->power_profile == PWR_PERFORMANCE) ? COL_AMBER : COL_CYAN;
+    uint16_t pwr_bg = (st->power_profile == PWR_ECO) ? COL_GREEN_BG : COL_CYAN_BG;
+    lcd_fill_rect(208, 5, 104, 16, pwr_bg);
+    lcd_draw_rect(208, 5, 104, 16, pwr_fg);
+    lcd_draw_string_center(260, 9, pwr_tag, pwr_fg, pwr_bg, 1);
 
-    /* Thermal Core: MAX + Hero SoC + NPU & A72 */
+    /* Thermal Core: MAX + FPU-smoothed Hero SoC + NPU & A72 */
     char tbuf[12];
     fmt_temp(tbuf, sizeof(tbuf), st->max_soc_c10);
     snprintf(buf, sizeof(buf), "MAX %s", tbuf);
     lcd_fill_rect(72, 39, 78, 10, thermal_bg);
     lcd_draw_string_right(148, 39, buf, is_alert ? COL_RED : COL_TEXT_MUTED, thermal_bg, 1);
 
-    fmt_temp(tbuf, sizeof(tbuf), st->soc_c10);
+    fmt_temp(tbuf, sizeof(tbuf), disp_soc);
     lcd_fill_rect(12, 54, 138, 34, thermal_bg);
     lcd_draw_string(14, 56, tbuf, soc_col, thermal_bg, 3);
 
@@ -225,41 +260,38 @@ void ui_dashboard_render(const telemetry_state_t *st, uint8_t backlight_pct, boo
     lcd_fill_rect(170, 54, 136, 18, COL_CARD);
     lcd_draw_string(170, 55, buf, npu_col, COL_CARD, 2);
 
-    /* RAM value & bar */
-    uint32_t ram_pct = (st->ram_tot_mb > 0U)
-        ? ((uint32_t)st->ram_used_mb * 100U) / (uint32_t)st->ram_tot_mb
-        : 0U;
-    if (ram_pct > 100U) ram_pct = 100U;
+    /* RAM value & FPU-smoothed bar */
     snprintf(buf, sizeof(buf), "%u.%u/%u.%uG",
              (unsigned)(st->ram_used_mb / 1000U), (unsigned)((st->ram_used_mb % 1000U) / 100U),
              (unsigned)(st->ram_tot_mb / 1000U), (unsigned)((st->ram_tot_mb % 1000U) / 100U));
     lcd_fill_rect(210, 80, 96, 10, COL_CARD);
     lcd_draw_string_right(306, 80, buf, COL_TEXT_PRI, COL_CARD, 1);
-    lcd_draw_bar(170, 93, 136, 8, (uint8_t)ram_pct,
-                 (ram_pct >= 80U) ? COL_AMBER : COL_PURPLE, COL_DIVIDER);
+    lcd_draw_bar(170, 93, 136, 8, disp_ram,
+                 (disp_ram >= 80U) ? COL_AMBER : COL_PURPLE, COL_DIVIDER);
 
-    /* CPU value & bar */
-    snprintf(buf, sizeof(buf), "%3u%%", (unsigned)st->cpu_pct);
+    /* CPU value & FPU-smoothed bar */
+    snprintf(buf, sizeof(buf), "%3u%%", (unsigned)disp_cpu);
     lcd_fill_rect(256, 108, 50, 10, COL_CARD);
     lcd_draw_string_right(306, 108, buf, COL_TEXT_PRI, COL_CARD, 1);
-    lcd_draw_bar(170, 121, 136, 8, st->cpu_pct,
-                 (st->cpu_pct >= 85U) ? COL_RED : COL_GREEN, COL_DIVIDER);
+    lcd_draw_bar(170, 121, 136, 8, disp_cpu,
+                 (disp_cpu >= 85U) ? COL_RED : COL_GREEN, COL_DIVIDER);
 
     /* 60s Thermal Trend Chart */
     draw_trend_chart(st);
 
-    /* Footer: IP | Wi-Fi RSSI | Backlight */
-    lcd_fill_rect(4, 222, 312, 14, COL_PLOT_BG);
-    snprintf(buf, sizeof(buf), "IP %s", st->ip);
-    lcd_draw_string(8, 225, buf, COL_TEXT_SEC, COL_PLOT_BG, 1);
-
-    if (st->rssi_dbm < 0) {
-        snprintf(buf, sizeof(buf), "%ddBm", (int)st->rssi_dbm);
-        uint16_t rssi_col = (st->rssi_dbm >= -65) ? COL_GREEN :
-                            (st->rssi_dbm >= -78) ? COL_AMBER : COL_RED;
-        lcd_draw_string(166, 225, buf, rssi_col, COL_PLOT_BG, 1);
+    /* Footer: Wipe confirmation banner OR IP + K0 hint */
+    lcd_fill_rect(0, 219, 320, 21, COL_PLOT_BG);
+    if (st->wipe_banner_until_ms != 0U && (int32_t)(st->wipe_banner_until_ms - now_ms) > 0) {
+        if (st->wipe_ack_ok) {
+            snprintf(buf, sizeof(buf), "WIPED %u JOBS - LOCAL ZERO RESIDUE",
+                     (unsigned)st->wipe_cleared_jobs);
+            lcd_draw_string_center(160, 225, buf, COL_GREEN, COL_PLOT_BG, 1);
+        } else {
+            lcd_draw_string_center(160, 225, "WIPE FAILED - CHECK API", COL_RED, COL_PLOT_BG, 1);
+        }
+    } else {
+        snprintf(buf, sizeof(buf), "IP %s", st->ip);
+        lcd_draw_string(8, 225, buf, COL_TEXT_SEC, COL_PLOT_BG, 1);
+        lcd_draw_string_right(312, 225, "K0:PWR / 2s:WIPE", COL_TEXT_MUTED, COL_PLOT_BG, 1);
     }
-
-    snprintf(buf, sizeof(buf), "K0:BL %u%%", (unsigned)backlight_pct);
-    lcd_draw_string_right(312, 225, buf, COL_TEXT_MUTED, COL_PLOT_BG, 1);
 }

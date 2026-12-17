@@ -1,5 +1,6 @@
 #include "telemetry.h"
 
+#include <math.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -100,13 +101,65 @@ static bool parse_str(const char *json, const char *key, char *out, size_t max_l
     return true;
 }
 
+static bool parse_power_profile(const char *s, power_profile_t *out) {
+    if (strcmp(s, "eco") == 0) {
+        *out = PWR_ECO;
+        return true;
+    }
+    if (strcmp(s, "balanced") == 0) {
+        *out = PWR_BALANCED;
+        return true;
+    }
+    if (strcmp(s, "performance") == 0) {
+        *out = PWR_PERFORMANCE;
+        return true;
+    }
+    return false;
+}
+
+const char *telemetry_power_name(power_profile_t p) {
+    switch (p) {
+        case PWR_ECO:         return "eco";
+        case PWR_PERFORMANCE: return "performance";
+        case PWR_BALANCED:
+        default:              return "balanced";
+    }
+}
+
 void telemetry_init(telemetry_state_t *st) {
     memset(st, 0, sizeof(*st));
     st->ram_tot_mb = 3890;
+    st->power_profile = PWR_BALANCED;
     strcpy(st->ip, "--.--.--.--");
 }
 
 bool telemetry_feed_line(telemetry_state_t *st, const char *line, uint32_t now_ms) {
+    /* 1. Check bidirectional command acknowledgements from RK3576 */
+    char ack[20];
+    if (parse_str(line, "ack", ack, sizeof(ack))) {
+        int32_t ok_v = 0;
+        (void)parse_int(line, "ok", &ok_v);
+        if (strcmp(ack, "set_power") == 0) {
+            char prof[16];
+            power_profile_t parsed;
+            if (ok_v != 0 && parse_str(line, "profile", prof, sizeof(prof)) &&
+                parse_power_profile(prof, &parsed)) {
+                st->power_profile = parsed;
+            }
+            return true;
+        }
+        if (strcmp(ack, "wipe_history") == 0) {
+            int32_t cleared = 0;
+            (void)parse_int(line, "cleared", &cleared);
+            st->wipe_ack_ok = (ok_v != 0);
+            st->wipe_cleared_jobs = (uint16_t)(cleared < 0 ? 0 : cleared);
+            st->wipe_banner_until_ms = now_ms + 3000U;
+            return true;
+        }
+        return false;
+    }
+
+    /* 2. Standard 1 Hz hardware telemetry frame */
     int16_t soc = 0;
     if (!parse_float_c10(line, "soc", &soc)) {
         return false;
@@ -154,6 +207,22 @@ bool telemetry_feed_line(telemetry_state_t *st, const char *line, uint32_t now_m
     }
     (void)parse_str(line, "ip", st->ip, sizeof(st->ip));
 
+    char pwr[16];
+    power_profile_t parsed_pwr;
+    if (parse_str(line, "pwr", pwr, sizeof(pwr)) &&
+        parse_power_profile(pwr, &parsed_pwr)) {
+        st->power_profile = parsed_pwr;
+    }
+
+    if (!st->smooth_inited) {
+        st->smooth_soc_c10 = (float)st->soc_c10;
+        st->smooth_cpu_pct = (float)st->cpu_pct;
+        st->smooth_ram_pct = (st->ram_tot_mb > 0U)
+            ? (100.0f * (float)st->ram_used_mb / (float)st->ram_tot_mb)
+            : 0.0f;
+        st->smooth_inited = true;
+    }
+
     /* Push to 60-sample circular history */
     st->hist_soc[st->hist_head] = st->soc_c10;
     st->hist_npu[st->hist_head] = st->npu_c10;
@@ -165,9 +234,38 @@ bool telemetry_feed_line(telemetry_state_t *st, const char *line, uint32_t now_m
     return true;
 }
 
+bool telemetry_step_smooth(telemetry_state_t *st) {
+    if (!st->online || !st->smooth_inited) {
+        return false;
+    }
+    float target_soc = (float)st->soc_c10;
+    float target_cpu = (float)st->cpu_pct;
+    float target_ram = (st->ram_tot_mb > 0U)
+        ? (100.0f * (float)st->ram_used_mb / (float)st->ram_tot_mb)
+        : 0.0f;
+
+    float dsoc = target_soc - st->smooth_soc_c10;
+    float dcpu = target_cpu - st->smooth_cpu_pct;
+    float dram = target_ram - st->smooth_ram_pct;
+
+    if (fabsf(dsoc) < 0.35f && fabsf(dcpu) < 0.35f && fabsf(dram) < 0.35f) {
+        st->smooth_soc_c10 = target_soc;
+        st->smooth_cpu_pct = target_cpu;
+        st->smooth_ram_pct = target_ram;
+        return false;
+    }
+
+    /* Hardware FPU exponential interpolation (~30 Hz frame tick) */
+    st->smooth_soc_c10 += dsoc * 0.22f;
+    st->smooth_cpu_pct += dcpu * 0.25f;
+    st->smooth_ram_pct += dram * 0.25f;
+    return true;
+}
+
 bool telemetry_tick_offline(telemetry_state_t *st, uint32_t now_ms) {
     if (st->online && (uint32_t)(now_ms - st->last_rx_ms) > TELEM_OFFLINE_MS) {
         st->online = false;
+        st->smooth_inited = false;
         return true;
     }
     return false;
