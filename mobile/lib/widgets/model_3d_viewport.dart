@@ -40,6 +40,7 @@ class Model3DViewport extends StatelessWidget {
             bottom: 48,
             child: useWebView
                 ? ModelViewer(
+                    key: ValueKey(assetPath),
                     src: assetPath,
                     alt: altLabel,
                     backgroundColor: Colors.transparent,

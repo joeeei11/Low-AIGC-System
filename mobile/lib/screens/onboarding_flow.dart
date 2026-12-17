@@ -191,6 +191,7 @@ class _OnboardingFlowState extends State<OnboardingFlow> {
     final node = c.discoveredNodes.isNotEmpty ? c.discoveredNodes.first : null;
 
     return Column(
+      key: const ValueKey('onboarding-step-rk3576'),
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Row(
@@ -297,6 +298,7 @@ class _OnboardingFlowState extends State<OnboardingFlow> {
         c.health?.displayConnected ?? c.snapshot.displayConnected;
 
     return Column(
+      key: const ValueKey('onboarding-step-esp32'),
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Row(

@@ -3,15 +3,46 @@ import 'package:flutter/material.dart';
 import '../models/api_models.dart';
 import '../state/app_controller.dart';
 import '../theme/app_theme.dart';
+import '../widgets/taishanpi_status_card.dart';
 
-class DeviceTab extends StatelessWidget {
+class DeviceTab extends StatefulWidget {
   final AppController controller;
+  final bool isActive;
+  final bool disable3DWebView;
 
-  const DeviceTab({super.key, required this.controller});
+  const DeviceTab({
+    super.key,
+    required this.controller,
+    this.isActive = true,
+    this.disable3DWebView = false,
+  });
+
+  @override
+  State<DeviceTab> createState() => _DeviceTabState();
+}
+
+class _DeviceTabState extends State<DeviceTab> {
+  bool _hasActivated3D = false;
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.isActive) {
+      _hasActivated3D = true;
+    }
+  }
+
+  @override
+  void didUpdateWidget(covariant DeviceTab oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.isActive && !_hasActivated3D) {
+      _hasActivated3D = true;
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
-    final c = controller;
+    final c = widget.controller;
     final p = Palette(c.isDark);
     final m = c.metrics;
     final stats = c.snapshot.stats;
@@ -62,108 +93,13 @@ class DeviceTab extends StatelessWidget {
             ),
             const SizedBox(height: 16),
 
-            // Pure-black Obsidian Hero Telemetry Card
-            Container(
-              width: double.infinity,
-              padding: const EdgeInsets.all(20),
-              decoration: BoxDecoration(
-                color: AppTokens.lightInk,
-                borderRadius: BorderRadius.circular(26),
-                border: Border.all(
-                  color: Colors.white.withOpacity(0.08),
-                ),
-              ),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: [
-                      const Text(
-                        '泰山派 3M',
-                        style: TextStyle(
-                          fontSize: 13,
-                          fontWeight: FontWeight.w600,
-                          color: Color(0xFF9AA0AA),
-                        ),
-                      ),
-                      Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 10,
-                          vertical: 4,
-                        ),
-                        decoration: BoxDecoration(
-                          color: AppTokens.onlineDot.withOpacity(0.16),
-                          borderRadius: BorderRadius.circular(12),
-                        ),
-                        child: Text(
-                          m.available
-                              ? '● ${m.npuFreqMhz} MHz'
-                              : '● 遥测待机',
-                          style: const TextStyle(
-                            fontSize: 11,
-                            fontWeight: FontWeight.w700,
-                            color: AppTokens.onlineDot,
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 10),
-                  Text(
-                    m.available
-                        ? '${m.socTempC.toStringAsFixed(1)}°C'
-                        : '--.-°C',
-                    style: const TextStyle(
-                      fontSize: 42,
-                      fontWeight: FontWeight.w800,
-                      color: Colors.white,
-                      letterSpacing: -1,
-                    ),
-                  ),
-                  const SizedBox(height: 4),
-                  Text(
-                    m.available
-                        ? 'NPU ${m.npuTempC.toStringAsFixed(1)}°C  ·  CPU ${m.cpuTempC.toStringAsFixed(1)}°C  ·  Wi-Fi ${m.wifiRssiDbm} dBm'
-                        : '非 Linux 节点环境',
-                    style: const TextStyle(
-                      fontSize: 12,
-                      color: Color(0xFF868B90),
-                    ),
-                  ),
-                  const SizedBox(height: 18),
-                  // 28-bar vertical hairline thermal spectrum
-                  SizedBox(
-                    height: 54,
-                    child: Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      crossAxisAlignment: CrossAxisAlignment.end,
-                      children: List.generate(c.thermalHistory.length, (i) {
-                        final temp = c.thermalHistory[i];
-                        final norm = ((temp - 30.0) / 45.0).clamp(0.18, 1.0);
-                        Color barColor;
-                        if (i >= 22) {
-                          barColor = AppTokens.onlineDot;
-                        } else if (i >= 14) {
-                          barColor = const Color(0xFF38BDF8);
-                        } else if (i >= 7) {
-                          barColor = const Color(0xFF6366F1);
-                        } else {
-                          barColor = Colors.white.withOpacity(0.24);
-                        }
-                        return Container(
-                          width: 3,
-                          height: 54 * norm,
-                          decoration: BoxDecoration(
-                            color: barColor,
-                            borderRadius: BorderRadius.circular(1.5),
-                          ),
-                        );
-                      }),
-                    ),
-                  ),
-                ],
-              ),
+            // Persistent 3D TaishanPi / ESP32-C3 Status Card + Honest SoC Temperature Ring
+            TaishanPiStatusCard(
+              metrics: m,
+              thermalHistory: c.thermalHistory,
+              displayConnected: c.snapshot.displayConnected,
+              enable3DModel: _hasActivated3D,
+              disableWebView: widget.disable3DWebView,
             ),
             const SizedBox(height: 14),
 

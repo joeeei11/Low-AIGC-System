@@ -34,7 +34,10 @@ class AigcWriterMobileApp extends StatelessWidget {
           darkTheme: AppTokens.darkTheme(),
           themeMode: controller.isDark ? ThemeMode.dark : ThemeMode.light,
           home: controller.inWorkbench
-              ? WorkbenchShell(controller: controller)
+              ? WorkbenchShell(
+                  controller: controller,
+                  disable3DWebView: disable3DWebView,
+                )
               : OnboardingFlow(
                   controller: controller,
                   disable3DWebView: disable3DWebView,

@@ -11,8 +11,13 @@ import 'rewrite_tab.dart';
 
 class WorkbenchShell extends StatefulWidget {
   final AppController controller;
+  final bool disable3DWebView;
 
-  const WorkbenchShell({super.key, required this.controller});
+  const WorkbenchShell({
+    super.key,
+    required this.controller,
+    this.disable3DWebView = false,
+  });
 
   @override
   State<WorkbenchShell> createState() => _WorkbenchShellState();
@@ -90,7 +95,11 @@ class _WorkbenchShellState extends State<WorkbenchShell> {
             children: [
               RewriteTab(controller: c),
               QueueTab(controller: c),
-              DeviceTab(controller: c),
+              DeviceTab(
+                controller: c,
+                isActive: c.currentTab == 2,
+                disable3DWebView: widget.disable3DWebView,
+              ),
             ],
           ),
           Positioned(

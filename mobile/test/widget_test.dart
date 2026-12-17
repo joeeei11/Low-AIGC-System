@@ -3,6 +3,7 @@ import 'package:aigcwriter_mobile/models/api_models.dart';
 import 'package:aigcwriter_mobile/state/app_controller.dart';
 import 'package:aigcwriter_mobile/utils/text_diff.dart';
 import 'package:aigcwriter_mobile/widgets/cross_screen_flight.dart';
+import 'package:aigcwriter_mobile/widgets/taishanpi_status_card.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -61,9 +62,27 @@ void main() {
     await tester.tap(find.byIcon(Icons.memory_rounded));
     await tester.pumpAndSettle();
     expect(find.text('设备'), findsOneWidget);
+    expect(find.text('泰山派 3M'), findsOneWidget);
+    expect(find.text('ESP32-C3'), findsOneWidget);
+    expect(find.textContaining('SoC 整体温度'), findsOneWidget);
+    expect(find.text('360° 实物视角'), findsOneWidget);
     expect(find.text('默认改写模式'), findsOneWidget);
 
+    // Switch 3D hero card to ESP32-C3 companion view
+    await tester.tap(find.text('ESP32-C3'));
+    await tester.pumpAndSettle();
+    expect(find.text('ESP32-C3 桌面伴侣屏'), findsOneWidget);
+    expect(find.text('240×320 IPS · 60 MHz'), findsOneWidget);
+
     controller.dispose();
+  });
+
+  test('thermalZoneForTemp maps honest SoC overall temperature thresholds', () {
+    expect(thermalZoneForTemp(42.0, available: false).label, '遥测待机');
+    expect(thermalZoneForTemp(44.5, available: true).label, '温控良好');
+    expect(thermalZoneForTemp(58.0, available: true).label, '负载平稳');
+    expect(thermalZoneForTemp(72.0, available: true).label, '高载升温');
+    expect(thermalZoneForTemp(81.5, available: true).label, '降频预警');
   });
 
   test('computeWordDiff computes word-level ops and rewrite rate', () {
