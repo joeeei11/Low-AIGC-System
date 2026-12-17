@@ -16,6 +16,7 @@ from app.models import (
     JobDetail,
     JobStatus,
     JobSummary,
+    PowerProfile,
     QualityWarning,
     RewriteMode,
     SegmentDetail,
@@ -116,6 +117,8 @@ class SegmentRecord:
         return SegmentDetail(
             seg_index=self.seg_index,
             seg_status=self.seg_status,
+            input_text=self.input_text,
+            output_text=self.output_text,
             output_chars=self.output_chars,
             generated_tokens=self.generated_tokens,
             finish_reason=self.finish_reason,
@@ -306,6 +309,34 @@ class SQLiteRepository:
                 ON CONFLICT(key) DO UPDATE SET value = excluded.value;
                 """,
                 (mode.value,),
+            )
+            conn.execute("COMMIT;")
+        except Exception:
+            if conn.in_transaction:
+                conn.execute("ROLLBACK;")
+            raise
+
+    def get_power_profile(self) -> PowerProfile:
+        row = self.conn.execute(
+            "SELECT value FROM settings WHERE key = 'power_profile';"
+        ).fetchone()
+        if row is None:
+            return PowerProfile.BALANCED
+        try:
+            return PowerProfile(row["value"])
+        except ValueError:
+            return PowerProfile.BALANCED
+
+    def set_power_profile(self, profile: PowerProfile) -> None:
+        conn = self.conn
+        conn.execute("BEGIN IMMEDIATE;")
+        try:
+            conn.execute(
+                """
+                INSERT INTO settings (key, value) VALUES ('power_profile', ?)
+                ON CONFLICT(key) DO UPDATE SET value = excluded.value;
+                """,
+                (profile.value,),
             )
             conn.execute("COMMIT;")
         except Exception:
@@ -713,6 +744,96 @@ class SQLiteRepository:
                 status_changed=status_changed,
                 stats=stats_out,
             )
+        except Exception:
+            if conn.in_transaction:
+                conn.execute("ROLLBACK;")
+            raise
+
+    def get_segment(self, job_id: str, seg_index: int) -> SegmentRecord | None:
+        row = self.conn.execute(
+            "SELECT * FROM job_segments WHERE job_id = ? AND seg_index = ?;",
+            (job_id, seg_index),
+        ).fetchone()
+        if row is None:
+            return None
+        return self._row_to_segment(row)
+
+    def replace_segment_output(
+        self,
+        *,
+        job_id: str,
+        seg_index: int,
+        output_text: str,
+        generated_tokens: int,
+        inference_ms: int,
+        finish_reason: str,
+        retry_count: int,
+        warnings: Sequence[QualityWarning],
+        completed_at: int,
+    ) -> tuple[JobRecord, SegmentRecord, str]:
+        """Atomically overwrite one segment's output (for local retry or revert)."""
+        conn = self.conn
+        conn.execute("BEGIN IMMEDIATE;")
+        try:
+            job = self._fetch_job_row(job_id)
+            if job is None:
+                raise KeyError(f"Job not found: {job_id}")
+            warnings_json = json.dumps(
+                [w.model_dump(mode="json") for w in warnings], ensure_ascii=False
+            )
+            cur = conn.execute(
+                """
+                UPDATE job_segments
+                SET seg_status = 'done',
+                    output_text = ?,
+                    output_chars = ?,
+                    generated_tokens = ?,
+                    inference_ms = ?,
+                    finish_reason = ?,
+                    retry_count = ?,
+                    warnings = ?,
+                    completed_at = ?
+                WHERE job_id = ? AND seg_index = ?;
+                """,
+                (
+                    output_text,
+                    len(output_text),
+                    generated_tokens,
+                    inference_ms,
+                    finish_reason,
+                    retry_count,
+                    warnings_json,
+                    completed_at,
+                    job_id,
+                    seg_index,
+                ),
+            )
+            if cur.rowcount == 0:
+                raise KeyError(f"Segment not found: {job_id}#{seg_index}")
+
+            done_segments = self._fetch_segments(job_id, only_done=True)
+            assembled = reassemble_segments(
+                [(s.output_text or "", s.separator_after) for s in done_segments]
+            )
+            total_output_chars = len(assembled)
+            total_warnings = sum(len(s.warnings) for s in done_segments)
+            conn.execute(
+                """
+                UPDATE jobs
+                SET output_chars = ?,
+                    warnings_count = ?
+                WHERE job_id = ?;
+                """,
+                (total_output_chars, total_warnings, job_id),
+            )
+            updated_job = self._fetch_job_row(job_id)
+            seg_row = conn.execute(
+                "SELECT * FROM job_segments WHERE job_id = ? AND seg_index = ?;",
+                (job_id, seg_index),
+            ).fetchone()
+            conn.execute("COMMIT;")
+            assert updated_job is not None and seg_row is not None
+            return updated_job, self._row_to_segment(seg_row), assembled
         except Exception:
             if conn.in_transaction:
                 conn.execute("ROLLBACK;")

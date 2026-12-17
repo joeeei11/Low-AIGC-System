@@ -92,6 +92,36 @@ class NodeClient {
     }
   }
 
+  Future<Map<String, dynamic>> retrySegment(
+    String jobId,
+    int segIndex, {
+    String? mode,
+  }) async {
+    final body = <String, dynamic>{};
+    if (mode != null) body['mode'] = mode;
+    final res = await _http
+        .post(
+          Uri.parse('$baseUrl/api/jobs/$jobId/segments/$segIndex/retry'),
+          headers: {'Content-Type': 'application/json'},
+          body: jsonEncode(body),
+        )
+        .timeout(const Duration(seconds: 45));
+    if (res.statusCode != 200) {
+      throw Exception(_extractDetail(res.bodyBytes) ?? 'HTTP ${res.statusCode}');
+    }
+    return jsonDecode(utf8.decode(res.bodyBytes)) as Map<String, dynamic>;
+  }
+
+  Future<Map<String, dynamic>> revertSegment(String jobId, int segIndex) async {
+    final res = await _http
+        .post(Uri.parse('$baseUrl/api/jobs/$jobId/segments/$segIndex/revert'))
+        .timeout(const Duration(seconds: 5));
+    if (res.statusCode != 200) {
+      throw Exception(_extractDetail(res.bodyBytes) ?? 'HTTP ${res.statusCode}');
+    }
+    return jsonDecode(utf8.decode(res.bodyBytes)) as Map<String, dynamic>;
+  }
+
   Future<String> setDefaultMode(String mode) async {
     final res = await _http
         .put(
@@ -105,6 +135,21 @@ class NodeClient {
     }
     final data = jsonDecode(utf8.decode(res.bodyBytes)) as Map<String, dynamic>;
     return (data['default_mode'] ?? mode) as String;
+  }
+
+  Future<String> setPowerProfile(String profile) async {
+    final res = await _http
+        .put(
+          Uri.parse('$baseUrl/api/system/power'),
+          headers: {'Content-Type': 'application/json'},
+          body: jsonEncode({'profile': profile}),
+        )
+        .timeout(const Duration(seconds: 5));
+    if (res.statusCode != 200) {
+      throw Exception(_extractDetail(res.bodyBytes) ?? 'HTTP ${res.statusCode}');
+    }
+    final data = jsonDecode(utf8.decode(res.bodyBytes)) as Map<String, dynamic>;
+    return (data['profile'] ?? profile) as String;
   }
 
   Future<int> clearHistoryTexts() async {

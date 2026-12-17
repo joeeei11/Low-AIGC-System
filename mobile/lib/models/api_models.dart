@@ -75,6 +75,9 @@ class SystemMetrics {
   final int uptimeS;
   final bool stm32Detected;
   final String stm32Port;
+  final String powerProfile;
+  final String npuGovernor;
+  final int npuMaxFreqMhz;
 
   const SystemMetrics({
     required this.available,
@@ -90,6 +93,9 @@ class SystemMetrics {
     required this.uptimeS,
     required this.stm32Detected,
     required this.stm32Port,
+    this.powerProfile = 'balanced',
+    this.npuGovernor = '',
+    this.npuMaxFreqMhz = 800,
   });
 
   static const SystemMetrics unavailable = SystemMetrics(
@@ -106,6 +112,9 @@ class SystemMetrics {
     uptimeS: 0,
     stm32Detected: false,
     stm32Port: '/dev/ttySTM32',
+    powerProfile: 'balanced',
+    npuGovernor: '',
+    npuMaxFreqMhz: 800,
   );
 
   factory SystemMetrics.fromJson(Map<String, dynamic> json) {
@@ -123,6 +132,9 @@ class SystemMetrics {
       uptimeS: (json['uptime_s'] as num? ?? 0).toInt(),
       stm32Detected: json['stm32_detected'] == true,
       stm32Port: (json['stm32_port'] ?? '/dev/ttySTM32') as String,
+      powerProfile: (json['power_profile'] ?? 'balanced') as String,
+      npuGovernor: (json['npu_governor'] ?? '') as String,
+      npuMaxFreqMhz: (json['npu_max_freq_mhz'] as num? ?? 800).toInt(),
     );
   }
 }
@@ -341,6 +353,41 @@ class ActiveJobSnapshot extends JobSummary {
   }
 }
 
+class SegmentDetail {
+  final int segIndex;
+  final String segStatus;
+  final String? inputText;
+  final String? outputText;
+  final int outputChars;
+  final int retryCount;
+  final List<QualityWarning> warnings;
+
+  const SegmentDetail({
+    required this.segIndex,
+    required this.segStatus,
+    required this.inputText,
+    required this.outputText,
+    required this.outputChars,
+    required this.retryCount,
+    required this.warnings,
+  });
+
+  factory SegmentDetail.fromJson(Map<String, dynamic> json) {
+    return SegmentDetail(
+      segIndex: (json['seg_index'] as num? ?? 0).toInt(),
+      segStatus: (json['seg_status'] ?? 'done') as String,
+      inputText: json['input_text'] as String?,
+      outputText: json['output_text'] as String?,
+      outputChars: (json['output_chars'] as num? ?? 0).toInt(),
+      retryCount: (json['retry_count'] as num? ?? 0).toInt(),
+      warnings: (json['warnings'] as List<dynamic>? ?? const [])
+          .whereType<Map<String, dynamic>>()
+          .map(QualityWarning.fromJson)
+          .toList(),
+    );
+  }
+}
+
 class JobDetail {
   final String jobId;
   final String status;
@@ -356,6 +403,7 @@ class JobDetail {
   final int warningsCount;
   final bool hasText;
   final List<QualityWarning> warnings;
+  final List<SegmentDetail> segments;
 
   const JobDetail({
     required this.jobId,
@@ -372,19 +420,18 @@ class JobDetail {
     required this.warningsCount,
     required this.hasText,
     required this.warnings,
+    required this.segments,
   });
 
   factory JobDetail.fromJson(Map<String, dynamic> json) {
     final segs = json['segments'] as List<dynamic>? ?? const [];
+    final parsedSegs = <SegmentDetail>[];
     final allWarnings = <QualityWarning>[];
     for (final seg in segs) {
       if (seg is Map<String, dynamic>) {
-        final ws = seg['warnings'] as List<dynamic>? ?? const [];
-        for (final w in ws) {
-          if (w is Map<String, dynamic>) {
-            allWarnings.add(QualityWarning.fromJson(w));
-          }
-        }
+        final s = SegmentDetail.fromJson(seg);
+        parsedSegs.add(s);
+        allWarnings.addAll(s.warnings);
       }
     }
     return JobDetail(
@@ -402,6 +449,7 @@ class JobDetail {
       warningsCount: (json['warnings_count'] as num? ?? 0).toInt(),
       hasText: json['has_text'] == true,
       warnings: allWarnings,
+      segments: parsedSegs,
     );
   }
 }

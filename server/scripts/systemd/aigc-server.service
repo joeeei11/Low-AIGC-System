@@ -12,6 +12,9 @@ Group=dialout
 SupplementaryGroups=lckfb
 WorkingDirectory=/home/lckfb/08-AIGCwriter/server
 
+# Grant lckfb write permission on RK3576 NPU devfreq knobs for eco/balanced/performance control
+ExecStartPre=+/bin/sh -c 'for d in /sys/class/devfreq/*npu*; do [ -d "$d" ] && chown lckfb:dialout "$d/governor" "$d/min_freq" "$d/max_freq" 2>/dev/null || true; done'
+
 Environment=SERVER_HOST=0.0.0.0
 Environment=PORT=8000
 Environment=AIGC_ENGINE=rkllm

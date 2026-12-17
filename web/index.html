@@ -13,8 +13,8 @@
       <div class="topbar-brand">
         <div class="brand-mark" aria-hidden="true">文</div>
         <div>
-          <h1 class="brand-title">离线中文改写工作台</h1>
-          <p class="brand-subtitle">Edge AIGC Rewriter · RK3576 本地推理 · 隐私正文不出局域网</p>
+          <h1 class="brand-title">AIGCwriter</h1>
+          <p class="brand-subtitle">RK3576 本地离线工作台</p>
         </div>
       </div>
 
@@ -49,6 +49,14 @@
           <span class="dot"></span>
           <span id="pill-ws-text">同步中…</span>
         </span>
+        <select id="power-profile-select" class="select-input btn-sm" aria-label="NPU 算力功耗档位" title="切换 RK3576 NPU 算力功耗档位">
+          <option value="eco">节能 500M</option>
+          <option value="balanced" selected>均衡 800M</option>
+          <option value="performance">性能 950M</option>
+        </select>
+        <button type="button" id="btn-theme-toggle" class="btn btn-secondary btn-sm" title="切换浅色 / Obsidian 暗黑模式">
+          浅色 / 暗黑
+        </button>
       </div>
     </header>
 
@@ -57,11 +65,17 @@
       <!-- Left Column: Source Input & Job Submission -->
       <section class="card panel composer-panel" aria-labelledby="composer-heading">
         <div class="panel-header">
-          <div>
+          <div class="composer-title-row">
             <h2 id="composer-heading" class="panel-title">待改写原文</h2>
-            <p class="panel-hint">自动按上下文预算切分文本分片，保留原段落结构</p>
+            <span id="imported-filename" class="meta-badge hidden"></span>
           </div>
-          <div id="char-counter" class="char-counter" aria-live="polite">0 / 20000 字</div>
+          <div class="composer-header-right">
+            <input type="file" id="file-import-input" accept=".txt,.md,.docx" class="hidden" />
+            <button type="button" id="btn-import-doc" class="btn btn-secondary btn-sm">
+              导入文档
+            </button>
+            <div id="char-counter" class="char-counter" aria-live="polite">0 / 20000 字</div>
+          </div>
         </div>
 
         <div id="char-limit-warning" class="inline-alert alert-danger hidden" role="alert">
@@ -104,16 +118,23 @@
       <section class="card panel output-panel" aria-labelledby="output-heading">
         <div class="panel-header">
           <div class="output-title-wrap">
-            <h2 id="output-heading" class="panel-title">实时改写结果</h2>
+            <h2 id="output-heading" class="panel-title">改写结果</h2>
             <div class="job-badges">
               <span id="active-status-pill" class="status-pill pill-neutral">空闲</span>
               <span id="active-mode-badge" class="mode-badge hidden">锁定模式：标准降AI</span>
               <span id="active-budget-badge" class="meta-badge hidden">精确预算</span>
+              <span id="active-rewrite-rate" class="rate-badge hidden">改写率 0%</span>
             </div>
           </div>
-          <button type="button" id="btn-active-warnings" class="warning-pill hidden" title="点击查看质量警告详情">
-            ⚠ <span id="active-warnings-count">0</span> 项质量警告
-          </button>
+          <div class="output-header-right">
+            <div class="diff-toggle" role="group" aria-label="视图切换">
+              <button type="button" id="btn-view-clean" class="diff-toggle-btn active" aria-pressed="true">纯净</button>
+              <button type="button" id="btn-view-diff" class="diff-toggle-btn" aria-pressed="false">对比</button>
+            </div>
+            <button type="button" id="btn-active-warnings" class="warning-pill hidden" title="点击查看质量警告详情">
+              ⚠ <span id="active-warnings-count">0</span>
+            </button>
+          </div>
         </div>
 
         <!-- Progress & Speed Telemetry -->
@@ -155,6 +176,7 @@
           <div id="live-output-content" class="output-text hidden">
             <span id="live-output-committed"></span><span id="live-output-streaming" class="streaming-segment"></span><span id="streaming-cursor" class="streaming-cursor hidden" aria-hidden="true"></span>
           </div>
+          <div id="live-diff-content" class="diff-segments-container hidden"></div>
         </div>
 
         <!-- Task Controls + Copy -->
@@ -172,10 +194,16 @@
           </div>
           <div class="button-group">
             <button type="button" id="btn-view-active-detail" class="btn btn-ghost hidden">
-              查看详情
+              详情
+            </button>
+            <button type="button" id="btn-export-md" class="btn btn-secondary btn-sm" disabled>
+              导出 .md
+            </button>
+            <button type="button" id="btn-export-docx" class="btn btn-secondary btn-sm" disabled>
+              导出 .docx
             </button>
             <button type="button" id="btn-copy-output" class="btn btn-primary" disabled>
-              复制结果
+              复制
             </button>
           </div>
         </div>

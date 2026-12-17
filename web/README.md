@@ -7,17 +7,19 @@
 | 文件 | 职责 |
 | --- | --- |
 | `index.html` | 语义化中文工作台页面骨架（桌面双栏编辑/流式视图、移动端自适应堆叠、任务详情与清空正文确认弹窗） |
-| `styles.css` | 纸墨浅色系离线样式表，区分引擎状态/显示终端/同步状态徽标、3 档改写模式标签与质量警告高亮（`原文独有` / `改写新增`） |
+| `styles.css` | 纸墨浅色 + Obsidian 暗黑双主题离线样式表，支持词级红删绿增 Diff 高亮与质量警告标识 |
 | `state.js` | 无 DOM 依赖的纯状态与 WebSocket 协议同步归约模块（严格遵循 `protocol/workbench-api-v1.md` §2.1：`snapshot` 整包替换、`seq` 连续校验、断档重连、`boot_id` 变更重置、`control_version` 过期丢弃） |
-| `app.js` | DOM 交互绑定、HTTP API 调用、指数退避 WebSocket 自动重连循环与局域网 HTTP 兼容的一键复制（优先 `navigator.clipboard`，自动降级至 `textarea` + `execCommand('copy')`） |
-| `tests/state.test.mjs` | 面向 `state.js` 的纯 JS 状态归约与协议一致性单元测试（开发机可选运行 `node --test web/tests/state.test.mjs`，板端运行不依赖 Node） |
+| `diff.js` | 零依赖词级 LCS Diff 引擎与改写率计算模块 |
+| `doc_io.js` | 零依赖纯前端离线 `.txt` / `.md` / `.docx` 导入与导出模块（原生 `DecompressionStream` 解析 `.docx`，Store-mode ZIP 生成合规 `.docx`） |
+| `app.js` | DOM 交互绑定、HTTP API 调用（含单分片 `retry`/`revert`）、主题切换、文档导入导出、指数退避 WebSocket 自动重连与局域网兼容复制 |
+| `tests/` | 纯 JS 单元测试（`state.test.mjs` 与 `diff_and_doc.test.mjs`，运行 `node --test web/tests/*.test.mjs`） |
 
 ## 静态托管与访问方式
 
 推理节点启动后默认将仓库 `web/` 目录托管在根路径（使用 `server/scripts/start_server.sh` 时会自动导出 `AIGC_WEB_DIR`，也可手动通过环境变量 `AIGC_WEB_DIR` 或 `AppConfig.web_dir` 指定自定义目录）：
 
 - `GET /` → `index.html`
-- `GET /styles.css`、`GET /state.js`、`GET /app.js` → 核心工作台资源
+- `GET /styles.css`、`GET /state.js`、`GET /diff.js`、`GET /doc_io.js`、`GET /app.js` → 核心工作台资源
 - `GET /static/*` → `web/` 目录静态文件挂载
 
 所有页面与静态资源均受 `NetworkAllowlistMiddleware`（`security.allowed_networks`）保护。

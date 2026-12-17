@@ -27,9 +27,13 @@ from app.models import (
     JobDetail,
     JobsListResponse,
     ModeChangeSource,
+    PowerProfileResponse,
     RewriteMode,
+    SegmentRetryRequest,
+    SegmentUpdateResponse,
     SetModeRequest,
     SetModeResponse,
+    SetPowerProfileRequest,
     SnapshotResponse,
     StatsResponse,
     SystemMetricsResponse,
@@ -39,8 +43,11 @@ from app.orchestrator import (
     JobNotFoundError,
     Orchestrator,
     QueueFullError,
+    SegmentActionConflictError,
+    SegmentNotFoundError,
     TextTooLongError,
 )
+from app.power import PowerProfileController
 from app.security import NetworkAllowlist, NetworkAllowlistMiddleware
 from app.transport.base import DisplayTransport
 from app.transport.display_link import DisplayLinkManager
@@ -99,6 +106,7 @@ def create_app(
         )
 
     metrics_collector = SystemMetricsCollector(stm32_port=cfg.stm32_serial_port)
+    power_controller = PowerProfileController()
     discovery_responder: UdpDiscoveryResponder | None = None
     if cfg.discovery_enabled:
         discovery_responder = UdpDiscoveryResponder(
@@ -109,6 +117,9 @@ def create_app(
     @asynccontextmanager
     async def lifespan(application: FastAPI) -> AsyncIterator[None]:
         await orchestrator.start()
+        # Apply persisted power profile on boot
+        saved_profile = repo.get_power_profile()
+        power_controller.apply_profile(saved_profile)
         if display_link is not None:
             await display_link.start()
         if discovery_responder is not None:
@@ -134,6 +145,7 @@ def create_app(
     application.state.display_link = display_link
     application.state.discovery_responder = discovery_responder
     application.state.metrics_collector = metrics_collector
+    application.state.power_controller = power_controller
     application.state.allowlist = allowlist
 
     @application.get("/api/health", response_model=HealthResponse)
@@ -142,7 +154,25 @@ def create_app(
 
     @application.get("/api/system/metrics", response_model=SystemMetricsResponse)
     async def get_system_metrics() -> SystemMetricsResponse:
-        return SystemMetricsResponse(**metrics_collector.collect())
+        return SystemMetricsResponse(
+            **metrics_collector.collect(power_profile=power_controller.profile.value)
+        )
+
+    @application.get("/api/system/power", response_model=PowerProfileResponse)
+    async def get_power_profile() -> PowerProfileResponse:
+        return PowerProfileResponse(**power_controller.get_status())
+
+    @application.put("/api/system/power", response_model=PowerProfileResponse)
+    async def set_power_profile(req: SetPowerProfileRequest) -> PowerProfileResponse:
+        repo.set_power_profile(req.profile)
+        m = metrics_collector.collect(power_profile=req.profile.value)
+        status = power_controller.apply_profile(
+            req.profile,
+            soc_temp_c=float(m["soc_temp_c"]) if m["available"] else None,
+        )
+        async with orchestrator.state_lock:
+            orchestrator.event_hub.broadcast_locked("power_changed", status)
+        return PowerProfileResponse(**status)
 
     @application.get("/api/snapshot", response_model=SnapshotResponse)
     async def get_snapshot() -> SnapshotResponse:
@@ -190,6 +220,38 @@ def create_app(
             return await orchestrator.cancel_job(job_id)
         except JobNotFoundError as exc:
             raise HTTPException(status_code=404, detail="任务不存在") from exc
+
+    @application.post(
+        "/api/jobs/{job_id}/segments/{seg_index}/retry",
+        response_model=SegmentUpdateResponse,
+    )
+    async def retry_segment(
+        job_id: str,
+        seg_index: int,
+        req: SegmentRetryRequest | None = None,
+    ) -> SegmentUpdateResponse:
+        try:
+            return await orchestrator.retry_segment(
+                job_id,
+                seg_index,
+                mode=req.mode if req is not None else None,
+            )
+        except (JobNotFoundError, SegmentNotFoundError) as exc:
+            raise HTTPException(status_code=404, detail="任务或分片不存在") from exc
+        except SegmentActionConflictError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    @application.post(
+        "/api/jobs/{job_id}/segments/{seg_index}/revert",
+        response_model=SegmentUpdateResponse,
+    )
+    async def revert_segment(job_id: str, seg_index: int) -> SegmentUpdateResponse:
+        try:
+            return await orchestrator.revert_segment(job_id, seg_index)
+        except (JobNotFoundError, SegmentNotFoundError) as exc:
+            raise HTTPException(status_code=404, detail="任务或分片不存在") from exc
+        except SegmentActionConflictError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
 
     @application.put("/api/mode", response_model=SetModeResponse)
     async def set_mode(req: SetModeRequest) -> SetModeResponse:
@@ -276,6 +338,14 @@ def create_app(
     @application.get("/app.js", include_in_schema=False)
     async def workbench_app_js() -> FileResponse:
         return _serve_web_file("app.js", "application/javascript; charset=utf-8")
+
+    @application.get("/diff.js", include_in_schema=False)
+    async def workbench_diff_js() -> FileResponse:
+        return _serve_web_file("diff.js", "application/javascript; charset=utf-8")
+
+    @application.get("/doc_io.js", include_in_schema=False)
+    async def workbench_doc_io_js() -> FileResponse:
+        return _serve_web_file("doc_io.js", "application/javascript; charset=utf-8")
 
     if web_root.is_dir():
         application.mount(

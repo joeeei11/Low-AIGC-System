@@ -43,6 +43,7 @@ from app.models import (
     ModeChangeSource,
     QualityWarning,
     RewriteMode,
+    SegmentUpdateResponse,
     SetModeResponse,
     SnapshotData,
     SnapshotResponse,
@@ -69,6 +70,14 @@ class QueueFullError(RuntimeError):
 
 
 class JobNotFoundError(KeyError):
+    pass
+
+
+class SegmentNotFoundError(KeyError):
+    pass
+
+
+class SegmentActionConflictError(RuntimeError):
     pass
 
 
@@ -546,6 +555,140 @@ class Orchestrator:
     async def get_job_detail(self, job_id: str) -> JobDetail | None:
         async with self.state_lock:
             return self.repo.get_job_detail(job_id)
+
+    async def revert_segment(
+        self, job_id: str, seg_index: int
+    ) -> SegmentUpdateResponse:
+        """Restore a single segment's output back to its original input text."""
+        async with self.state_lock:
+            job = self.repo.get_job(job_id)
+            if job is None:
+                raise JobNotFoundError(job_id)
+            seg = self.repo.get_segment(job_id, seg_index)
+            if seg is None:
+                raise SegmentNotFoundError(f"{job_id}#{seg_index}")
+            if not seg.input_text:
+                raise SegmentActionConflictError("该分片原文已清空，无法还原")
+
+            updated_job, updated_seg, assembled = self.repo.replace_segment_output(
+                job_id=job_id,
+                seg_index=seg_index,
+                output_text=seg.input_text,
+                generated_tokens=0,
+                inference_ms=0,
+                finish_reason="reverted",
+                retry_count=seg.retry_count,
+                warnings=[],
+                completed_at=int(time.time()),
+            )
+            queue_len = len(self.repo.get_queued_jobs())
+            self.event_hub.broadcast_locked(
+                "job_updated",
+                {
+                    "job": updated_job.to_summary().model_dump(mode="json"),
+                    "queue_len": queue_len,
+                },
+            )
+            return SegmentUpdateResponse(
+                ok=True,
+                job_id=job_id,
+                seg_index=seg_index,
+                segment=updated_seg.to_detail(),
+                output_text=assembled,
+                output_chars=updated_job.output_chars,
+                warnings_count=updated_job.warnings_count,
+            )
+
+    async def retry_segment(
+        self,
+        job_id: str,
+        seg_index: int,
+        *,
+        mode: RewriteMode | None = None,
+    ) -> SegmentUpdateResponse:
+        """Locally re-rewrite a single segment and reassemble the job output."""
+        async with self.state_lock:
+            active = self.repo.get_active_job()
+            if active is not None and active.status in (
+                JobStatus.RUNNING,
+                JobStatus.PAUSING,
+            ):
+                raise SegmentActionConflictError("当前有任务正在推理，请稍后再局部重改")
+
+            job = self.repo.get_job(job_id)
+            if job is None:
+                raise JobNotFoundError(job_id)
+            seg = self.repo.get_segment(job_id, seg_index)
+            if seg is None:
+                raise SegmentNotFoundError(f"{job_id}#{seg_index}")
+            if not seg.input_text:
+                raise SegmentActionConflictError("该分片原文已清空，无法局部重改")
+
+            use_mode = mode if mode is not None else job.mode
+            source_text = seg.input_text
+            next_retry_count = seg.retry_count + 1
+
+        # Stream a single segment outside state_lock so health/status stays responsive
+        start_t = time.monotonic()
+        chunks: list[str] = []
+        finish_reason = "stop"
+        generated_tokens = 0
+        request = RewriteRequest(
+            text=source_text,
+            mode=use_mode,
+            max_tokens=max(
+                self.config.min_output_tokens,
+                int(len(source_text) * self.config.output_ratio) + 64,
+            ),
+            job_id=job_id,
+            seg_index=seg_index,
+        )
+        stream = self.engine.stream_rewrite(request)
+        async for event in stream:
+            if isinstance(event, StreamDeltaEvent):
+                if event.delta:
+                    chunks.append(event.delta)
+            elif isinstance(event, StreamEndEvent):
+                finish_reason = event.finish_reason
+                generated_tokens = event.generated_tokens
+
+        raw_out = "".join(chunks)
+        trimmed = trim_segment_output(raw_out)
+        if not trimmed:
+            raise SegmentActionConflictError("局部重改返回为空，请重试")
+
+        elapsed_ms = max(1, round((time.monotonic() - start_t) * 1000.0))
+        warnings = detect_quality_warnings(source_text, trimmed)
+
+        async with self.state_lock:
+            updated_job, updated_seg, assembled = self.repo.replace_segment_output(
+                job_id=job_id,
+                seg_index=seg_index,
+                output_text=trimmed,
+                generated_tokens=generated_tokens,
+                inference_ms=elapsed_ms,
+                finish_reason=finish_reason,
+                retry_count=next_retry_count,
+                warnings=warnings,
+                completed_at=int(time.time()),
+            )
+            queue_len = len(self.repo.get_queued_jobs())
+            self.event_hub.broadcast_locked(
+                "job_updated",
+                {
+                    "job": updated_job.to_summary().model_dump(mode="json"),
+                    "queue_len": queue_len,
+                },
+            )
+            return SegmentUpdateResponse(
+                ok=True,
+                job_id=job_id,
+                seg_index=seg_index,
+                segment=updated_seg.to_detail(),
+                output_text=assembled,
+                output_chars=updated_job.output_chars,
+                warnings_count=updated_job.warnings_count,
+            )
 
     async def get_stats(self) -> StatsResponse:
         async with self.state_lock:

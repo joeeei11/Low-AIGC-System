@@ -1,6 +1,7 @@
 import 'package:aigcwriter_mobile/main.dart';
 import 'package:aigcwriter_mobile/models/api_models.dart';
 import 'package:aigcwriter_mobile/state/app_controller.dart';
+import 'package:aigcwriter_mobile/utils/text_diff.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -62,5 +63,24 @@ void main() {
     expect(find.text('默认改写模式'), findsOneWidget);
 
     controller.dispose();
+  });
+
+  test('computeWordDiff computes word-level ops and rewrite rate', () {
+    final res = computeWordDiff(
+      '端侧中文改写显著提升了速度。',
+      '端侧中文改写可稳定跑出速度。',
+    );
+    expect(res.rewriteRatePct, greaterThan(0));
+    expect(res.rewriteRatePct, lessThan(100));
+    final delText = res.ops
+        .where((o) => o.type == DiffOpType.delete)
+        .map((o) => o.text)
+        .join();
+    final addText = res.ops
+        .where((o) => o.type == DiffOpType.insert)
+        .map((o) => o.text)
+        .join();
+    expect(delText, '显著提升了');
+    expect(addText, '可稳定跑出');
   });
 }

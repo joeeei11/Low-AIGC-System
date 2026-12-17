@@ -1306,3 +1306,206 @@ body {
     min-height: 220px;
   }
 }
+
+/* ==========================================================================
+ * P0-2: Obsidian Dark Theme + Word-Level Inline Diff + Pro Review Controls
+ * ========================================================================== */
+
+html[data-theme="dark"] {
+  --bg-page: #0b0c0f;
+  --bg-card: #15171d;
+  --bg-subtle: #1b1e26;
+  --bg-surface: #1e212a;
+  --border: #272b36;
+  --border-strong: #373c4a;
+
+  --ink-primary: #f7f8fa;
+  --ink-secondary: #a1a7b3;
+  --ink-muted: #6e7480;
+
+  --accent: #f7f8fa;
+  --accent-hover: #e2e6ee;
+  --accent-soft: #232734;
+  --accent-border: #3d4354;
+
+  --ok-text: #86efac;
+  --ok-bg: rgba(34, 197, 94, 0.14);
+  --ok-border: rgba(34, 197, 94, 0.35);
+
+  --warn-text: #fcd34d;
+  --warn-bg: rgba(245, 158, 11, 0.14);
+  --warn-border: rgba(245, 158, 11, 0.35);
+
+  --amber-text: #fcd34d;
+  --amber-bg: rgba(245, 158, 11, 0.14);
+  --amber-border: rgba(245, 158, 11, 0.35);
+
+  --danger-text: #fca5a5;
+  --danger-bg: rgba(239, 68, 68, 0.16);
+  --danger-border: rgba(239, 68, 68, 0.38);
+
+  --neutral-text: #9aa0aa;
+  --neutral-bg: #1e212a;
+  --neutral-border: #272b36;
+
+  --mode-conservative-text: #7dd3fc;
+  --mode-conservative-bg: rgba(56, 189, 248, 0.14);
+  --mode-standard-text: #a5b4fc;
+  --mode-standard-bg: rgba(99, 102, 241, 0.18);
+  --mode-deep-text: #d8b4fe;
+  --mode-deep-bg: rgba(168, 85, 247, 0.18);
+
+  --shadow-card: 0 2px 10px rgba(0, 0, 0, 0.35);
+  --shadow-modal: 0 24px 56px rgba(0, 0, 0, 0.65);
+}
+
+html[data-theme="dark"] .btn-primary {
+  background: #f7f8fa;
+  color: #0b0c0f;
+}
+
+html[data-theme="dark"] .btn-primary:hover:not(:disabled) {
+  background: #e2e6ee;
+}
+
+html[data-theme="dark"] .seg-btn.active {
+  background: #f7f8fa;
+  color: #0b0c0f;
+}
+
+.btn-sm {
+  padding: 6px 12px;
+  font-size: 12px;
+  border-radius: 999px;
+}
+
+.composer-title-row,
+.composer-header-right,
+.output-header-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.rate-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 10px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+  color: #4f46e5;
+  background: #eef2ff;
+}
+
+html[data-theme="dark"] .rate-badge {
+  color: #a5b4fc;
+  background: rgba(99, 102, 241, 0.22);
+}
+
+.diff-toggle {
+  display: inline-flex;
+  padding: 3px;
+  background: var(--neutral-bg);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  gap: 2px;
+}
+
+.diff-toggle-btn {
+  border: none;
+  background: transparent;
+  color: var(--ink-secondary);
+  font-size: 12px;
+  font-weight: 600;
+  padding: 4px 12px;
+  border-radius: 999px;
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+
+.diff-toggle-btn.active {
+  background: var(--ink-primary);
+  color: var(--bg-card);
+}
+
+.diff-segments-container {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.diff-seg-card {
+  padding: 14px 16px;
+  border-radius: 14px;
+  border: 1px solid var(--border);
+  background: var(--bg-subtle);
+  cursor: pointer;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+
+.diff-seg-card.selected {
+  border-color: var(--ink-primary);
+  border-width: 1.5px;
+  background: var(--bg-card);
+}
+
+.diff-seg-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.diff-seg-title {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--ink-secondary);
+}
+
+.diff-seg-card.selected .diff-seg-title {
+  color: var(--ink-primary);
+}
+
+.diff-seg-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.diff-seg-body {
+  font-size: 15px;
+  line-height: 1.8;
+  color: var(--ink-primary);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.diff-del {
+  background: rgba(239, 68, 68, 0.14);
+  color: #dc2626;
+  text-decoration: line-through;
+  padding: 1px 4px;
+  border-radius: 5px;
+  margin: 0 1px;
+}
+
+.diff-add {
+  background: rgba(34, 197, 94, 0.15);
+  color: #15803d;
+  font-weight: 600;
+  padding: 1px 4px;
+  border-radius: 5px;
+  margin: 0 1px;
+}
+
+html[data-theme="dark"] .diff-del {
+  background: rgba(239, 68, 68, 0.22);
+  color: #fca5a5;
+}
+
+html[data-theme="dark"] .diff-add {
+  background: rgba(34, 197, 94, 0.22);
+  color: #86efac;
+}

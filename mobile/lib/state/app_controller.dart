@@ -63,6 +63,9 @@ class AppController extends ChangeNotifier {
   List<QualityWarning> liveWarnings = const [];
   String? lastSubmittedSource;
   String? toastMessage;
+  JobDetail? reviewDetail;
+  int selectedSegIndex = 0;
+  bool segmentActionBusy = false;
 
   Future<void> init() async {
     final prefs = await SharedPreferences.getInstance();
@@ -130,6 +133,53 @@ class AppController extends ChangeNotifier {
   void setDiffMode(bool enabled) {
     diffMode = enabled;
     notifyListeners();
+    if (enabled) {
+      loadReviewDetail();
+    }
+  }
+
+  void selectSegment(int index) {
+    selectedSegIndex = index;
+    notifyListeners();
+  }
+
+  Future<void> loadReviewDetail({String? jobId}) async {
+    final targetId = jobId ??
+        snapshot.activeJob?.jobId ??
+        (snapshot.recentJobs.isNotEmpty ? snapshot.recentJobs.first.jobId : null);
+    if (targetId == null) return;
+    final detail = await fetchJobDetail(targetId);
+    if (detail != null) {
+      reviewDetail = detail;
+      if (selectedSegIndex >= detail.segments.length) {
+        selectedSegIndex = 0;
+      }
+      notifyListeners();
+    }
+  }
+
+  Future<void> performSegmentAction(String action) async {
+    final client = _client;
+    final detail = reviewDetail;
+    if (client == null || detail == null || segmentActionBusy) return;
+    segmentActionBusy = true;
+    notifyListeners();
+    try {
+      if (action == 'retry') {
+        await client.retrySegment(detail.jobId, selectedSegIndex);
+        toastMessage = '分片 ${selectedSegIndex + 1} 已局部重改';
+      } else {
+        await client.revertSegment(detail.jobId, selectedSegIndex);
+        toastMessage = '分片 ${selectedSegIndex + 1} 已还原原文';
+      }
+      await loadReviewDetail(jobId: detail.jobId);
+      await _refreshSnapshotSilently();
+    } catch (e) {
+      toastMessage = e.toString().replaceFirst('Exception: ', '');
+    } finally {
+      segmentActionBusy = false;
+      notifyListeners();
+    }
   }
 
   void clearToast() {
@@ -288,6 +338,19 @@ class AppController extends ChangeNotifier {
     try {
       final updated = await client.setDefaultMode(mode);
       selectedMode = updated;
+      notifyListeners();
+    } catch (e) {
+      toastMessage = e.toString().replaceFirst('Exception: ', '');
+      notifyListeners();
+    }
+  }
+
+  Future<void> updatePowerProfile(String profile) async {
+    final client = _client;
+    if (client == null) return;
+    try {
+      await client.setPowerProfile(profile);
+      await _pollMetricsOnce();
       notifyListeners();
     } catch (e) {
       toastMessage = e.toString().replaceFirst('Exception: ', '');

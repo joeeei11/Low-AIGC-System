@@ -223,6 +223,82 @@ class DeviceTab extends StatelessWidget {
             ),
             const SizedBox(height: 14),
 
+            // Power Profile Card (Eco / Balanced / Performance)
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.all(16),
+              decoration: BoxDecoration(
+                color: p.card,
+                borderRadius: BorderRadius.circular(22),
+                border: Border.all(color: p.border),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      Text(
+                        '算力功耗档位',
+                        style: TextStyle(
+                          fontSize: 14,
+                          fontWeight: FontWeight.w700,
+                          color: p.ink,
+                        ),
+                      ),
+                      Text(
+                        '上限 ${m.npuMaxFreqMhz} MHz',
+                        style: TextStyle(fontSize: 12, color: p.subtle),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 12),
+                  Container(
+                    padding: const EdgeInsets.all(4),
+                    decoration: BoxDecoration(
+                      color: p.surface,
+                      borderRadius: BorderRadius.circular(20),
+                    ),
+                    child: Row(
+                      children: [
+                        ('eco', '节能 500M'),
+                        ('balanced', '均衡 800M'),
+                        ('performance', '性能 950M'),
+                      ].map((entry) {
+                        final selected = m.powerProfile == entry.$1;
+                        return Expanded(
+                          child: GestureDetector(
+                            onTap: () => c.updatePowerProfile(entry.$1),
+                            child: Container(
+                              height: 36,
+                              alignment: Alignment.center,
+                              decoration: BoxDecoration(
+                                color: selected
+                                    ? p.primaryBtnBg
+                                    : Colors.transparent,
+                                borderRadius: BorderRadius.circular(16),
+                              ),
+                              child: Text(
+                                entry.$2,
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  fontWeight: selected
+                                      ? FontWeight.w600
+                                      : FontWeight.w500,
+                                  color: selected ? p.primaryBtnFg : p.muted,
+                                ),
+                              ),
+                            ),
+                          ),
+                        );
+                      }).toList(),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 12),
+
             // Global Default Rewrite Mode Card
             Container(
               width: double.infinity,

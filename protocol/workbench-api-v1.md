@@ -9,6 +9,7 @@
 | 字段 | 取值 |
 | --- | --- |
 | 改写模式 `mode` / `default_mode` | `conservative`（保守润色）、`standard`（标准降AI，默认）、`deep`（深度改写） |
+| 算力功耗档位 `power_profile` | `eco`（节能 · 500 MHz + 1.5s 冷却）、`balanced`（均衡 · 800 MHz + 0.4s 冷却，默认）、`performance`（性能 · 950 MHz 满频） |
 | 任务状态 `status` | `queued`、`running`、`pausing`、`paused`、`completed`、`cancelled`、`failed` |
 | 引擎状态 `engine_state` | `ready`（就绪）、`loading`（加载中）、`error`（异常或不可达） |
 | 预算来源 `budget_source` | `engine`（精确计数）、`estimate`（保守估算，任务开始前会用精确计数重切） |
@@ -198,6 +199,8 @@
     {
       "seg_index": 0,
       "seg_status": "done",
+      "input_text": "该分片原文（已清空时为 null）",
+      "output_text": "该分片改写结果（已清空时为 null）",
       "output_chars": 310,
       "generated_tokens": 236,
       "finish_reason": "stop",
@@ -264,9 +267,54 @@
   "wifi_rssi_dbm": -48,
   "uptime_s": 14280,
   "stm32_detected": true,
-  "stm32_port": "/dev/ttySTM32"
+  "stm32_port": "/dev/ttySTM32",
+  "power_profile": "balanced",
+  "npu_governor": "rknpu_ondemand",
+  "npu_max_freq_mhz": 800
 }
 ```
+
+### 1.13 `GET /api/system/power` 与 `PUT /api/system/power` — 算力与功耗档位控制
+
+- `GET /api/system/power` 返回当前档位与硬件生效状态：
+
+```json
+{
+  "ok": true,
+  "profile": "balanced",
+  "npu_governor": "rknpu_ondemand",
+  "npu_max_freq_mhz": 800,
+  "npu_cur_freq_mhz": 800,
+  "cooldown_s": 0.4,
+  "applied_to_hardware": true
+}
+```
+
+- `PUT /api/system/power` 请求体 `{"profile": "eco" | "balanced" | "performance"}`：持久化至 SQLite、真实写入 RK3576 NPU `devfreq`（非 Linux 优雅降级返回 `applied_to_hardware: false`），并广播 WebSocket `power_changed` 事件。
+
+### 1.11 `POST /api/jobs/{job_id}/segments/{seg_index}/retry` — 单分片局部重改
+
+对已保存原文的单分片重新执行一次本地模型改写并原地落盘，同时重拼任务完整 `output_text`：
+
+- 请求体（可为空对象 `{}`）：`{"mode": "deep"}`（`mode` 可省略，省略时沿用该任务锁定模式）。
+- 若当前推理节点正有任务处于 `running`/`pausing`，返回 `409 Conflict`；任务或分片不存在返回 `404`；正文已被清空返回 `409`。
+- 响应：
+
+```json
+{
+  "ok": true,
+  "job_id": "job_20261128_000",
+  "seg_index": 1,
+  "segment": {"seg_index": 1, "seg_status": "done", "input_text": "...", "output_text": "...", "output_chars": 120, "generated_tokens": 95, "finish_reason": "stop", "retry_count": 1, "warnings": []},
+  "output_text": "重拼后的完整改写正文...",
+  "output_chars": 932,
+  "warnings_count": 0
+}
+```
+
+### 1.12 `POST /api/jobs/{job_id}/segments/{seg_index}/revert` — 单分片还原原文
+
+将指定分片的 `output_text` 原地还原为 `input_text`，清空该分片质量警告并重拼任务完整 `output_text`，响应结构同 `1.11`。
 
 ---
 

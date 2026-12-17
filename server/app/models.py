@@ -12,6 +12,12 @@ class RewriteMode(str, Enum):
     DEEP = "deep"
 
 
+class PowerProfile(str, Enum):
+    ECO = "eco"
+    BALANCED = "balanced"
+    PERFORMANCE = "performance"
+
+
 class JobStatus(str, Enum):
     QUEUED = "queued"
     RUNNING = "running"
@@ -170,11 +176,27 @@ class ActiveJobSnapshot(JobSummary):
 class SegmentDetail(BaseModel):
     seg_index: int
     seg_status: SegmentStatus
+    input_text: str | None = None
+    output_text: str | None = None
     output_chars: int
     generated_tokens: int
     finish_reason: str | None
     retry_count: int
     warnings: list[QualityWarning] = Field(default_factory=list)
+
+
+class SegmentRetryRequest(BaseModel):
+    mode: RewriteMode | None = None
+
+
+class SegmentUpdateResponse(BaseModel):
+    ok: bool
+    job_id: str
+    seg_index: int
+    segment: SegmentDetail
+    output_text: str
+    output_chars: int
+    warnings_count: int
 
 
 class JobDetail(BaseModel):
@@ -239,6 +261,23 @@ class SystemMetricsResponse(BaseModel):
     uptime_s: int = 0
     stm32_detected: bool = False
     stm32_port: str = "/dev/ttySTM32"
+    power_profile: PowerProfile = PowerProfile.BALANCED
+    npu_governor: str = ""
+    npu_max_freq_mhz: int = 0
+
+
+class SetPowerProfileRequest(BaseModel):
+    profile: PowerProfile
+
+
+class PowerProfileResponse(BaseModel):
+    ok: bool
+    profile: PowerProfile
+    npu_governor: str
+    npu_max_freq_mhz: int
+    npu_cur_freq_mhz: int
+    cooldown_s: float
+    applied_to_hardware: bool
 
 
 class SnapshotData(BaseModel):

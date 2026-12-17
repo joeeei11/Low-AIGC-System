@@ -23,6 +23,20 @@ def read_temp_c(zone: int) -> float:
         return 0.0
 
 
+def find_thermal_zones_by_type() -> dict[str, int]:
+    """Map RK3576 thermal zone type names (e.g. soc-thermal, bigcore-thermal, npu-thermal) to indices."""
+    mapping: dict[str, int] = {}
+    for path in glob.glob("/sys/class/thermal/thermal_zone*"):
+        base = os.path.basename(path)
+        suffix = base.replace("thermal_zone", "")
+        if not suffix.isdigit():
+            continue
+        ztype = read_text_file(os.path.join(path, "type")).lower()
+        if ztype:
+            mapping[ztype] = int(suffix)
+    return mapping
+
+
 def find_npu_devfreq_dir() -> str | None:
     for path in glob.glob("/sys/class/devfreq/*npu*"):
         if os.path.isdir(path):
@@ -116,11 +130,18 @@ class SystemMetricsCollector:
         self._npu_dir: str | None = (
             find_npu_devfreq_dir() if sys.platform.startswith("linux") else None
         )
+        self._thermal_zones: dict[str, int] = (
+            find_thermal_zones_by_type() if sys.platform.startswith("linux") else {}
+        )
         self._prev_idle, self._prev_total = (
             read_cpu_times() if sys.platform.startswith("linux") else (0, 0)
         )
 
-    def collect(self) -> dict[str, Any]:
+    def collect(
+        self,
+        *,
+        power_profile: str = "balanced",
+    ) -> dict[str, Any]:
         if not sys.platform.startswith("linux"):
             return {
                 "available": False,
@@ -136,6 +157,9 @@ class SystemMetricsCollector:
                 "uptime_s": 0,
                 "stm32_detected": False,
                 "stm32_port": self._stm32_port,
+                "power_profile": power_profile,
+                "npu_governor": "",
+                "npu_max_freq_mhz": 0,
             }
 
         idle, total = read_cpu_times()
@@ -146,14 +170,32 @@ class SystemMetricsCollector:
 
         if self._npu_dir is None:
             self._npu_dir = find_npu_devfreq_dir()
+        if not self._thermal_zones:
+            self._thermal_zones = find_thermal_zones_by_type()
         npu_mhz, npu_busy = read_npu_metrics(self._npu_dir)
         mem_used_mb, mem_total_mb = read_mem_mb()
 
+        soc_zone = self._thermal_zones.get("soc-thermal", 0)
+        cpu_zone = self._thermal_zones.get("bigcore-thermal", 1)
+        npu_zone = self._thermal_zones.get("npu-thermal", 4)
+
+        npu_gov = ""
+        npu_max_mhz = 0
+        if self._npu_dir:
+            npu_gov = read_text_file(os.path.join(self._npu_dir, "governor"))
+            try:
+                npu_max_mhz = (
+                    int(read_text_file(os.path.join(self._npu_dir, "max_freq")))
+                    // 1_000_000
+                )
+            except ValueError:
+                npu_max_mhz = 0
+
         return {
             "available": True,
-            "soc_temp_c": read_temp_c(0),
-            "cpu_temp_c": read_temp_c(1),
-            "npu_temp_c": read_temp_c(2),
+            "soc_temp_c": read_temp_c(soc_zone),
+            "cpu_temp_c": read_temp_c(cpu_zone),
+            "npu_temp_c": read_temp_c(npu_zone),
             "npu_freq_mhz": npu_mhz,
             "npu_busy": bool(npu_busy),
             "cpu_load_pct": cpu_pct,
@@ -163,4 +205,7 @@ class SystemMetricsCollector:
             "uptime_s": read_uptime_s(),
             "stm32_detected": os.path.exists(self._stm32_port),
             "stm32_port": self._stm32_port,
+            "power_profile": power_profile,
+            "npu_governor": npu_gov,
+            "npu_max_freq_mhz": npu_max_mhz,
         }

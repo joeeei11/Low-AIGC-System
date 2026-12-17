@@ -12,6 +12,12 @@ import {
   createInitialState,
   getControlCapabilities,
 } from "/state.js";
+import { computeWordDiff } from "/diff.js";
+import {
+  buildDocxBytes,
+  importDocumentFile,
+  triggerDownloadBlob,
+} from "/doc_io.js";
 
 let state = createInitialState();
 let ws = null;
@@ -22,6 +28,12 @@ let isSubmitting = false;
 let controlBusy = false;
 let openDetailJobId = null;
 let openDetailData = null;
+let viewMode = "clean"; // "clean" | "diff"
+let reviewDetailJobId = null;
+let reviewDetailData = null;
+let selectedSegIndex = 0;
+let segmentBusyKey = null;
+let lastImportedFilename = "";
 
 // DOM references
 const el = {
@@ -31,11 +43,16 @@ const el = {
   pillDisplayText: document.getElementById("pill-display-text"),
   pillWs: document.getElementById("pill-ws"),
   pillWsText: document.getElementById("pill-ws-text"),
+  powerProfileSelect: document.getElementById("power-profile-select"),
+  btnThemeToggle: document.getElementById("btn-theme-toggle"),
 
   defaultModeBtns: Array.from(document.querySelectorAll("[data-default-mode]")),
   defaultModeSyncNote: document.getElementById("default-mode-sync-note"),
 
   sourceTextarea: document.getElementById("source-textarea"),
+  fileImportInput: document.getElementById("file-import-input"),
+  btnImportDoc: document.getElementById("btn-import-doc"),
+  importedFilename: document.getElementById("imported-filename"),
   charCounter: document.getElementById("char-counter"),
   charLimitWarning: document.getElementById("char-limit-warning"),
   submitModeSelect: document.getElementById("submit-mode-select"),
@@ -46,6 +63,9 @@ const el = {
   activeStatusPill: document.getElementById("active-status-pill"),
   activeModeBadge: document.getElementById("active-mode-badge"),
   activeBudgetBadge: document.getElementById("active-budget-badge"),
+  activeRewriteRate: document.getElementById("active-rewrite-rate"),
+  btnViewClean: document.getElementById("btn-view-clean"),
+  btnViewDiff: document.getElementById("btn-view-diff"),
   btnActiveWarnings: document.getElementById("btn-active-warnings"),
   activeWarningsCount: document.getElementById("active-warnings-count"),
 
@@ -65,11 +85,14 @@ const el = {
   liveOutputCommitted: document.getElementById("live-output-committed"),
   liveOutputStreaming: document.getElementById("live-output-streaming"),
   streamingCursor: document.getElementById("streaming-cursor"),
+  liveDiffContent: document.getElementById("live-diff-content"),
 
   btnPause: document.getElementById("btn-pause"),
   btnResume: document.getElementById("btn-resume"),
   btnCancel: document.getElementById("btn-cancel"),
   btnViewActiveDetail: document.getElementById("btn-view-active-detail"),
+  btnExportMd: document.getElementById("btn-export-md"),
+  btnExportDocx: document.getElementById("btn-export-docx"),
   btnCopyOutput: document.getElementById("btn-copy-output"),
 
   queueCountBadge: document.getElementById("queue-count-badge"),
@@ -365,10 +388,14 @@ function renderOutputPanel() {
     el.previewCompleteBanner.classList.add("hidden");
     el.liveOutputEmpty.classList.remove("hidden");
     el.liveOutputContent.classList.add("hidden");
+    if (el.liveDiffContent) el.liveDiffContent.classList.add("hidden");
+    if (el.activeRewriteRate) el.activeRewriteRate.classList.add("hidden");
     el.btnPause.disabled = true;
     el.btnResume.disabled = true;
     el.btnCancel.disabled = true;
     el.btnViewActiveDetail.classList.add("hidden");
+    if (el.btnExportMd) el.btnExportMd.disabled = true;
+    if (el.btnExportDocx) el.btnExportDocx.disabled = true;
     el.btnCopyOutput.disabled = true;
     return;
   }
@@ -430,12 +457,20 @@ function renderOutputPanel() {
 
   if (combinedText.length > 0) {
     el.liveOutputEmpty.classList.add("hidden");
-    el.liveOutputContent.classList.remove("hidden");
-    el.liveOutputCommitted.textContent = committed;
-    el.liveOutputStreaming.textContent = streaming;
-    const isStreamingActive =
-      isActive && (job.status === "running" || job.status === "pausing");
-    el.streamingCursor.classList.toggle("hidden", !isStreamingActive);
+    const showDiff = viewMode === "diff" && job.has_text !== false;
+    if (showDiff && el.liveDiffContent) {
+      el.liveOutputContent.classList.add("hidden");
+      el.liveDiffContent.classList.remove("hidden");
+      ensureReviewDetailAndRender(job.job_id);
+    } else {
+      if (el.liveDiffContent) el.liveDiffContent.classList.add("hidden");
+      el.liveOutputContent.classList.remove("hidden");
+      el.liveOutputCommitted.textContent = committed;
+      el.liveOutputStreaming.textContent = streaming;
+      const isStreamingActive =
+        isActive && (job.status === "running" || job.status === "pausing");
+      el.streamingCursor.classList.toggle("hidden", !isStreamingActive);
+    }
   } else {
     el.liveOutputEmpty.classList.remove("hidden");
     el.liveOutputEmpty.textContent =
@@ -445,6 +480,7 @@ function renderOutputPanel() {
           ? "任务已暂停，点击「继续」将从下一个未完成分片恢复改写。"
           : "正在等待推理节点输出首个文本分片……";
     el.liveOutputContent.classList.add("hidden");
+    if (el.liveDiffContent) el.liveDiffContent.classList.add("hidden");
   }
 
   const caps = getControlCapabilities(isActive ? job : null);
@@ -453,7 +489,10 @@ function renderOutputPanel() {
   el.btnCancel.disabled = controlBusy || !caps.canCancel;
 
   el.btnViewActiveDetail.classList.remove("hidden");
-  el.btnCopyOutput.disabled = combinedText.length === 0 || job.has_text === false;
+  const canExport = combinedText.length > 0 && job.has_text !== false;
+  if (el.btnExportMd) el.btnExportMd.disabled = !canExport;
+  if (el.btnExportDocx) el.btnExportDocx.disabled = !canExport;
+  el.btnCopyOutput.disabled = !canExport;
 
   if (shouldStickBottom && combinedText.length > 0) {
     surface.scrollTop = surface.scrollHeight;
@@ -1034,6 +1073,8 @@ function connectWebSocket() {
         `显示终端已切换默认模式为「${modeLabel(state.default_mode)}」（新任务生效）`,
         "default"
       );
+    } else if (msg.event === "power_changed" && msg.profile && el.powerProfileSelect) {
+      el.powerProfileSelect.value = msg.profile;
     }
 
     renderAll();
@@ -1168,7 +1209,286 @@ function bindEvents() {
   });
 }
 
+// ---------------------------------------------------------------------------
+// P0-2: Theme Toggle, Document Import/Export, Word Diff & Segment Retry/Revert
+// ---------------------------------------------------------------------------
+
+function initTheme() {
+  const saved = window.localStorage.getItem("aigc_theme") || "light";
+  applyTheme(saved);
+}
+
+function applyTheme(theme) {
+  const isDark = theme === "dark";
+  document.documentElement.setAttribute("data-theme", isDark ? "dark" : "light");
+  window.localStorage.setItem("aigc_theme", isDark ? "dark" : "light");
+  if (el.btnThemeToggle) {
+    el.btnThemeToggle.textContent = isDark ? "浅色模式" : "暗黑模式";
+  }
+}
+
+function setOutputViewMode(nextMode) {
+  viewMode = nextMode === "diff" ? "diff" : "clean";
+  if (el.btnViewClean) {
+    el.btnViewClean.classList.toggle("active", viewMode === "clean");
+    el.btnViewClean.setAttribute("aria-pressed", String(viewMode === "clean"));
+  }
+  if (el.btnViewDiff) {
+    el.btnViewDiff.classList.toggle("active", viewMode === "diff");
+    el.btnViewDiff.setAttribute("aria-pressed", String(viewMode === "diff"));
+  }
+  renderOutputPanel();
+}
+
+async function ensureReviewDetailAndRender(jobId, force = false) {
+  if (!el.liveDiffContent) return;
+  if (!force && reviewDetailJobId === jobId && reviewDetailData) {
+    renderDiffSegments(reviewDetailData);
+    return;
+  }
+  reviewDetailJobId = jobId;
+  try {
+    const resp = await fetch(`/api/jobs/${encodeURIComponent(jobId)}`);
+    if (!resp.ok) return;
+    const data = await resp.json();
+    if (reviewDetailJobId !== jobId) return;
+    reviewDetailData = data;
+    if (selectedSegIndex >= (data.segments || []).length) {
+      selectedSegIndex = 0;
+    }
+    renderDiffSegments(data);
+  } catch {
+    // Keep existing render on transient fetch failure
+  }
+}
+
+function renderDiffSegments(detail) {
+  if (!el.liveDiffContent || !detail) return;
+  const segs = detail.segments || [];
+  el.liveDiffContent.innerHTML = "";
+
+  if (segs.length === 0) {
+    el.liveDiffContent.innerHTML = `<div class="empty-placeholder">暂无分片数据</div>`;
+    return;
+  }
+
+  const overall = computeWordDiff(detail.source_text || "", detail.output_text || "");
+  if (el.activeRewriteRate) {
+    el.activeRewriteRate.textContent = `改写率 ${overall.rewriteRatePct}%`;
+    el.activeRewriteRate.classList.remove("hidden");
+  }
+
+  for (const seg of segs) {
+    const isSelected = seg.seg_index === selectedSegIndex;
+    const card = document.createElement("div");
+    card.className = `diff-seg-card${isSelected ? " selected" : ""}`;
+    card.addEventListener("click", () => {
+      selectedSegIndex = seg.seg_index;
+      renderDiffSegments(detail);
+    });
+
+    const header = document.createElement("div");
+    header.className = "diff-seg-header";
+
+    const segDiff = computeWordDiff(seg.input_text || "", seg.output_text || "");
+    const title = document.createElement("span");
+    title.className = "diff-seg-title";
+    title.textContent = `分片 ${seg.seg_index + 1} / ${segs.length} · 改写率 ${segDiff.rewriteRatePct}%`;
+    header.appendChild(title);
+
+    if (isSelected && detail.has_text !== false) {
+      const actions = document.createElement("div");
+      actions.className = "diff-seg-actions";
+      const busy = segmentBusyKey === `${detail.job_id}:${seg.seg_index}`;
+
+      const retryBtn = document.createElement("button");
+      retryBtn.type = "button";
+      retryBtn.className = "btn btn-primary btn-sm";
+      retryBtn.disabled = busy;
+      retryBtn.textContent = busy ? "重改中…" : "局部重改";
+      retryBtn.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        handleSegmentAction(detail.job_id, seg.seg_index, "retry");
+      });
+
+      const revertBtn = document.createElement("button");
+      revertBtn.type = "button";
+      revertBtn.className = "btn btn-secondary btn-sm";
+      revertBtn.disabled = busy;
+      revertBtn.textContent = "还原原文";
+      revertBtn.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        handleSegmentAction(detail.job_id, seg.seg_index, "revert");
+      });
+
+      actions.appendChild(retryBtn);
+      actions.appendChild(revertBtn);
+      header.appendChild(actions);
+    }
+
+    const body = document.createElement("div");
+    body.className = "diff-seg-body";
+    if (isSelected) {
+      for (const op of segDiff.ops) {
+        if (op.type === "eq") {
+          body.appendChild(document.createTextNode(op.text));
+        } else {
+          const span = document.createElement("span");
+          span.className = op.type === "del" ? "diff-del" : "diff-add";
+          span.textContent = op.text;
+          body.appendChild(span);
+        }
+      }
+    } else {
+      body.textContent = seg.output_text || seg.input_text || "";
+    }
+
+    card.appendChild(header);
+    card.appendChild(body);
+    el.liveDiffContent.appendChild(card);
+  }
+}
+
+async function handleSegmentAction(jobId, segIndex, action) {
+  const key = `${jobId}:${segIndex}`;
+  if (segmentBusyKey) return;
+  segmentBusyKey = key;
+  if (reviewDetailData) renderDiffSegments(reviewDetailData);
+
+  try {
+    const endpoint = `/api/jobs/${encodeURIComponent(jobId)}/segments/${segIndex}/${action}`;
+    const init =
+      action === "retry"
+        ? {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({}),
+          }
+        : { method: "POST" };
+    const resp = await fetch(endpoint, init);
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok) {
+      showToast(data.detail || `操作失败 (${resp.status})`, "danger");
+      return;
+    }
+    showToast(
+      action === "retry" ? `分片 ${segIndex + 1} 已局部重改` : `分片 ${segIndex + 1} 已还原原文`,
+      "success"
+    );
+    if (state.preview_job && state.preview_job.job_id === jobId) {
+      state.preview_job.output_text = data.output_text;
+      state.preview_job.warnings_count = data.warnings_count;
+    }
+    await ensureReviewDetailAndRender(jobId, true);
+    renderOutputPanel();
+  } catch {
+    showToast("网络请求失败", "danger");
+  } finally {
+    segmentBusyKey = null;
+    if (reviewDetailData) renderDiffSegments(reviewDetailData);
+  }
+}
+
+async function handleImportFileChange(ev) {
+  const file = ev.target.files && ev.target.files[0];
+  if (!file) return;
+  try {
+    const text = await importDocumentFile(file);
+    el.sourceTextarea.value = text;
+    lastImportedFilename = file.name.replace(/\.[^.]+$/, "");
+    if (el.importedFilename) {
+      el.importedFilename.textContent = file.name;
+      el.importedFilename.classList.remove("hidden");
+    }
+    renderComposerState();
+    showToast(`已导入 ${file.name}（${text.length} 字）`, "success");
+  } catch (err) {
+    showToast(err?.message || "文档导入失败", "danger");
+  } finally {
+    ev.target.value = "";
+  }
+}
+
+function handleExport(format) {
+  const { job, isActive } = getDisplayedOutputJob();
+  if (!job) return;
+  const text = (job.output_text || "") + (isActive ? job.current_segment_text || "" : "");
+  if (!text) return;
+  const stem = lastImportedFilename || job.job_id || "aigcwriter_output";
+  if (format === "md") {
+    triggerDownloadBlob(text, `${stem}_rewritten.md`, "text/markdown;charset=utf-8");
+    showToast("已导出 .md 文档", "success");
+  } else {
+    const bytes = buildDocxBytes(text);
+    triggerDownloadBlob(
+      bytes,
+      `${stem}_rewritten.docx`,
+      "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+    );
+    showToast("已导出 .docx 文档", "success");
+  }
+}
+
+async function initPowerProfile() {
+  if (!el.powerProfileSelect) return;
+  try {
+    const resp = await fetch("/api/system/power");
+    if (!resp.ok) return;
+    const data = await resp.json();
+    if (data.profile) el.powerProfileSelect.value = data.profile;
+  } catch {
+    // Ignore
+  }
+}
+
+async function handlePowerProfileChange(ev) {
+  const profile = ev.target.value;
+  try {
+    const resp = await fetch("/api/system/power", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ profile }),
+    });
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok) {
+      showToast(data.detail || "切换算力档位失败", "danger");
+      return;
+    }
+    const labelMap = { eco: "节能 500M", balanced: "均衡 800M", performance: "性能 950M" };
+    showToast(`算力档位已切换：${labelMap[profile] || profile}`, "success");
+  } catch {
+    showToast("切换算力档位失败", "danger");
+  }
+}
+
 // Bootstrap
+initTheme();
+initPowerProfile();
+if (el.powerProfileSelect) {
+  el.powerProfileSelect.addEventListener("change", handlePowerProfileChange);
+}
+if (el.btnThemeToggle) {
+  el.btnThemeToggle.addEventListener("click", () => {
+    const cur = document.documentElement.getAttribute("data-theme");
+    applyTheme(cur === "dark" ? "light" : "dark");
+  });
+}
+if (el.btnImportDoc && el.fileImportInput) {
+  el.btnImportDoc.addEventListener("click", () => el.fileImportInput.click());
+  el.fileImportInput.addEventListener("change", handleImportFileChange);
+}
+if (el.btnViewClean) {
+  el.btnViewClean.addEventListener("click", () => setOutputViewMode("clean"));
+}
+if (el.btnViewDiff) {
+  el.btnViewDiff.addEventListener("click", () => setOutputViewMode("diff"));
+}
+if (el.btnExportMd) {
+  el.btnExportMd.addEventListener("click", () => handleExport("md"));
+}
+if (el.btnExportDocx) {
+  el.btnExportDocx.addEventListener("click", () => handleExport("docx"));
+}
 bindEvents();
 renderAll();
 connectWebSocket();

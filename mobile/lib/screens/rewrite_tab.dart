@@ -5,6 +5,7 @@ import 'package:share_plus/share_plus.dart';
 import '../models/api_models.dart';
 import '../state/app_controller.dart';
 import '../theme/app_theme.dart';
+import '../utils/text_diff.dart';
 import '../widgets/tick_progress_bar.dart';
 
 class RewriteTab extends StatefulWidget {
@@ -210,27 +211,24 @@ class _RewriteTabState extends State<RewriteTab> {
                   ),
                   const SizedBox(height: 18),
 
-                  // Result text or side-by-side / inline Diff view
+                  // Result text or word-level inline Diff + Segment Retry/Revert view
                   ConstrainedBox(
                     constraints: const BoxConstraints(minHeight: 190),
-                    child: outputText.isEmpty
-                        ? Center(
-                            child: Padding(
-                              padding: const EdgeInsets.symmetric(vertical: 56),
-                              child: Text(
-                                '输入原文并开始改写',
-                                style: TextStyle(
-                                  fontSize: 14,
-                                  color: p.subtle,
+                    child: c.diffMode
+                        ? _buildWordDiffPanel(p, outputText)
+                        : outputText.isEmpty
+                            ? Center(
+                                child: Padding(
+                                  padding:
+                                      const EdgeInsets.symmetric(vertical: 56),
+                                  child: Text(
+                                    '输入原文并开始改写',
+                                    style: TextStyle(
+                                      fontSize: 14,
+                                      color: p.subtle,
+                                    ),
+                                  ),
                                 ),
-                              ),
-                            ),
-                          )
-                        : (c.diffMode && (c.lastSubmittedSource ?? '').isNotEmpty)
-                            ? _buildDiffText(
-                                c.lastSubmittedSource!,
-                                outputText,
-                                p,
                               )
                             : SelectableText(
                                 isRunning ? '$outputText |' : outputText,
@@ -569,37 +567,216 @@ class _RewriteTabState extends State<RewriteTab> {
     );
   }
 
-  Widget _buildDiffText(String source, String output, Palette p) {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Container(
-          width: double.infinity,
-          padding: const EdgeInsets.all(12),
-          decoration: BoxDecoration(
-            color: p.surface,
-            borderRadius: BorderRadius.circular(12),
-          ),
-          child: Text(
-            source,
-            style: TextStyle(
-              fontSize: 13,
-              height: 1.6,
-              color: p.subtle,
-              decoration: TextDecoration.lineThrough,
+  Widget _buildWordDiffPanel(Palette p, String fallbackOutput) {
+    final detail = c.reviewDetail;
+    if (detail != null && detail.segments.isNotEmpty) {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: detail.segments.map((seg) {
+          final isSelected = seg.segIndex == c.selectedSegIndex;
+          final diff = computeWordDiff(seg.inputText ?? '', seg.outputText ?? '');
+          return Padding(
+            padding: const EdgeInsets.only(bottom: 10),
+            child: GestureDetector(
+              onTap: () => c.selectSegment(seg.segIndex),
+              child: Container(
+                width: double.infinity,
+                padding: const EdgeInsets.all(14),
+                decoration: BoxDecoration(
+                  color: isSelected ? p.bg : p.card,
+                  borderRadius: BorderRadius.circular(16),
+                  border: Border.all(
+                    color: isSelected ? p.ink : p.border,
+                    width: isSelected ? 1.5 : 1,
+                  ),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        Text(
+                          isSelected
+                              ? '分片 ${seg.segIndex + 1} · 已选中'
+                              : '分片 ${seg.segIndex + 1}',
+                          style: TextStyle(
+                            fontSize: 11,
+                            fontWeight: FontWeight.w700,
+                            color: isSelected ? p.ink : p.subtle,
+                          ),
+                        ),
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 8,
+                            vertical: 3,
+                          ),
+                          decoration: BoxDecoration(
+                            color: AppTokens.accentBlue.withOpacity(0.12),
+                            borderRadius: BorderRadius.circular(10),
+                          ),
+                          child: Text(
+                            '改写率 ${diff.rewriteRatePct}%',
+                            style: const TextStyle(
+                              fontSize: 10,
+                              fontWeight: FontWeight.w700,
+                              color: AppTokens.accentBlue,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 10),
+                    isSelected
+                        ? _buildInlineDiffRichText(diff, p)
+                        : Text(
+                            seg.outputText ?? seg.inputText ?? '',
+                            style: TextStyle(
+                              fontSize: 13,
+                              height: 1.6,
+                              color: p.muted,
+                            ),
+                          ),
+                    if (isSelected && detail.hasText) ...[
+                      const SizedBox(height: 12),
+                      Divider(height: 1, color: p.border),
+                      const SizedBox(height: 10),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: SizedBox(
+                              height: 36,
+                              child: ElevatedButton(
+                                onPressed: c.segmentActionBusy
+                                    ? null
+                                    : () => c.performSegmentAction('retry'),
+                                style: ElevatedButton.styleFrom(
+                                  elevation: 0,
+                                  backgroundColor: p.primaryBtnBg,
+                                  foregroundColor: p.primaryBtnFg,
+                                  shape: RoundedRectangleBorder(
+                                    borderRadius: BorderRadius.circular(18),
+                                  ),
+                                ),
+                                child: Text(
+                                  c.segmentActionBusy ? '重改中...' : '局部重改',
+                                  style: const TextStyle(
+                                    fontSize: 12,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: SizedBox(
+                              height: 36,
+                              child: TextButton(
+                                onPressed: c.segmentActionBusy
+                                    ? null
+                                    : () => c.performSegmentAction('revert'),
+                                style: TextButton.styleFrom(
+                                  backgroundColor: p.surface,
+                                  foregroundColor: p.ink,
+                                  shape: RoundedRectangleBorder(
+                                    borderRadius: BorderRadius.circular(18),
+                                  ),
+                                ),
+                                child: const Text(
+                                  '还原原文',
+                                  style: TextStyle(
+                                    fontSize: 12,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+            ),
+          );
+        }).toList(),
+      );
+    }
+
+    // Fallback when viewing live streaming before detail is fetched
+    final src = c.lastSubmittedSource ?? '';
+    if (src.isNotEmpty && fallbackOutput.isNotEmpty) {
+      final diff = computeWordDiff(src, fallbackOutput);
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+            decoration: BoxDecoration(
+              color: AppTokens.accentBlue.withOpacity(0.12),
+              borderRadius: BorderRadius.circular(10),
+            ),
+            child: Text(
+              '改写率 ${diff.rewriteRatePct}%',
+              style: const TextStyle(
+                fontSize: 11,
+                fontWeight: FontWeight.w700,
+                color: AppTokens.accentBlue,
+              ),
             ),
           ),
+          const SizedBox(height: 10),
+          _buildInlineDiffRichText(diff, p),
+        ],
+      );
+    }
+
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: 56),
+        child: Text(
+          '暂无可对比分片',
+          style: TextStyle(fontSize: 14, color: p.subtle),
         ),
-        const SizedBox(height: 12),
-        SelectableText(
-          output,
-          style: TextStyle(
-            fontSize: 15,
-            height: 1.72,
-            color: p.ink,
-          ),
-        ),
-      ],
+      ),
+    );
+  }
+
+  Widget _buildInlineDiffRichText(WordDiffResult diff, Palette p) {
+    final delBg = AppTokens.dangerRed.withOpacity(c.isDark ? 0.24 : 0.14);
+    final delFg = c.isDark ? const Color(0xFFFCA5A5) : AppTokens.dangerRed;
+    final addBg = AppTokens.onlineDot.withOpacity(c.isDark ? 0.24 : 0.16);
+    final addFg = c.isDark ? const Color(0xFF86EFAC) : AppTokens.onlineText;
+
+    return Text.rich(
+      TextSpan(
+        style: TextStyle(fontSize: 14, height: 1.75, color: p.ink),
+        children: diff.ops.map((op) {
+          if (op.type == DiffOpType.equal) {
+            return TextSpan(text: op.text);
+          }
+          if (op.type == DiffOpType.delete) {
+            return TextSpan(
+              text: op.text,
+              style: TextStyle(
+                backgroundColor: delBg,
+                color: delFg,
+                decoration: TextDecoration.lineThrough,
+              ),
+            );
+          }
+          return TextSpan(
+            text: op.text,
+            style: TextStyle(
+              backgroundColor: addBg,
+              color: addFg,
+              fontWeight: FontWeight.w600,
+            ),
+          );
+        }).toList(),
+      ),
     );
   }
 }
